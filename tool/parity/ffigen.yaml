@@ -1,0 +1,15 @@
+# Run with `dart run ffigen --config ffigen.yaml` from tool/parity.
+name: HyperscannerBindings
+description: |
+  Bindings for the vendored hyperscanner_lib C API (parity testing only).
+output: 'lib/hyperscanner_bindings.g.dart'
+headers:
+  entry-points:
+    - '../../src/vendor/hyperscanner_lib/source_lib/include/hyperscanner.h'
+  include-directives:
+    - '../../src/vendor/hyperscanner_lib/source_lib/include/hyperscanner.h'
+ffi-native:
+  asset-id: 'package:hyperscanner_parity/hyperscanner_bindings.g.dart'
+comments:
+  style: any
+  length: full

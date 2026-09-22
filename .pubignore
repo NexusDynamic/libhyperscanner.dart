@@ -1,0 +1,7 @@
+# Only the serial shim (src/hs_serial.*) is needed by the build hook.
+src/vendor/
+tool/
+example/build/
+example/.dart_tool/
+.dart_tool/
+build/

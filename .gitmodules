@@ -1,0 +1,3 @@
+[submodule "src/vendor/hyperscanner_lib"]
+	path = src/vendor/hyperscanner_lib
+	url = https://gitlab.au.dk/tech_ear-eeg/hyperscanner_lib.git
