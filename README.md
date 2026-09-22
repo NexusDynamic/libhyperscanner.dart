@@ -83,6 +83,51 @@ decoded. `HsStreamParser` is the push-based parser underneath everything: feed
 it bytes from any source and it returns the samples and events those bytes
 complete.
 
+### Large .hsd files
+
+`HsdReader` decodes everything into memory: about 12 bytes per value, so a
+500 MB recording needs several GB. `HsdFile` reads large files on demand
+instead:
+
+```dart
+// Native: indexes in a background isolate. On the web, pass
+// HsByteSourceSpec.blob(file) for a picked File; it is read in slices.
+final file = await HsdFile.openInBackground(HsByteSourceSpec.path(path));
+file.onIndex.listen((index) => print('${(index.progress * 100).round()}%'));
+
+// Min/max per pixel column of 8 channels over the first minute.
+final env = await file.envelope(HsEnvelopeRequest(
+  channels: [for (var c = 0; c < 8; c++) HsChannelRef(0, c)],
+  t0: 0, t1: 60, bins: 1200,
+  derived: const HsDerivedSpec(highpass: 0.5, notch: 50),
+));
+
+// Full-resolution samples.
+final window = await file.read(HsReadRequest(
+  channels: [HsChannelRef(0, 0)], t0: 10, t1: 12,
+));
+```
+
+Opening a file indexes it in one sequential pass (about 100 MB/s on a
+desktop). The pass records where each chunk of about 1 MB starts, the
+parser state there, and a summary pyramid per port: min, max, mean and
+standard deviation over buckets of 64, 256, 1024… samples, about 20 MB per
+GB of file. The file can be used while indexing runs.
+
+A request that covers many samples per bin is answered from the pyramid
+in about a millisecond, whatever its length. A shorter one decodes only
+the chunks it covers, which stay in a bounded cache
+(`HsdFileOptions.cacheBytes`). Filtered and re-referenced views
+(`HsDerivedSpec`) read extra data on each side so the filters settle; for
+zoomed-out views a filtered pyramid is built in the background
+(`onDerivedProgress`), and `HsEnvelope.approximate` is set until it is
+ready.
+
+Timing follows the Python viewer: samples of a regular port are placed on
+their own unwrapped 8-bit counter, and lost samples are filled by linear
+interpolation (`HsdIndex.gaps`). Samples of irregular ports (events) are
+kept in memory in `HsdIndex.irregular`.
+
 ### Examples
 
 - `example/libhyperscanner_example.dart`: CLI to list ports, stream, record
@@ -98,6 +143,9 @@ lib/src/protocol/   pure Dart port of hyperscanner_lib
   stream_parser.dart  framing (read_sample), decoding (parse_sample_raw),
                       corrupt counting and recording (hs_read_sample)
   hsd.dart          HsdReader / HsdWriter
+lib/src/file/       large files: HsdFile, indexing, summary pyramids, byte
+                    sources (path, Blob, bytes), background isolate
+lib/src/dsp/        SOS filters (SciPy-compatible), average reference
 lib/src/session.dart  device handshake, start/stop, commands, recording
 lib/src/transport/  SerialTransport + providers: native (FFI) and web (WebSerial)
 src/hs_serial.c     native serial I/O and port listing (termios / Win32)

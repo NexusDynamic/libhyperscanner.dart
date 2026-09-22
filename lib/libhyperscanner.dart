@@ -6,6 +6,12 @@
 /// and Windows, and WebSerial in browsers.
 library;
 
+export 'src/dsp/sos.dart';
+export 'src/file/byte_source.dart';
+export 'src/file/hsd_file.dart' show HsdFile, HsdFileOptions;
+export 'src/file/hsd_index.dart';
+export 'src/file/hsd_pyramid.dart' show HsStats, HsdPyramid;
+export 'src/file/hsd_requests.dart';
 export 'src/protocol/commands.dart';
 export 'src/protocol/config.dart' show HsConfig;
 export 'src/protocol/config_defs.dart';

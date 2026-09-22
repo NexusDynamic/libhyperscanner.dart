@@ -1,0 +1,686 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import '../dsp/sos.dart';
+import 'byte_source.dart';
+import 'hsd_file_worker_stub.dart'
+    if (dart.library.isolate) 'hsd_file_worker_io.dart'
+    as worker;
+import 'hsd_index.dart';
+import 'hsd_indexer.dart';
+import 'hsd_pyramid.dart';
+import 'hsd_requests.dart';
+
+const bool _isWeb = bool.fromEnvironment('dart.library.js_interop');
+
+/// Settings for [HsdFile].
+class HsdFileOptions {
+  /// Size of the pieces the file is indexed and decoded in. Smaller pieces
+  /// keep the UI responsive where indexing shares its thread (the web).
+  final int chunkBytes;
+
+  /// Memory budget for decoded chunks.
+  final int cacheBytes;
+
+  /// Finished derived summaries (filtered views) to keep.
+  final int derivedCacheCount;
+
+  const HsdFileOptions({
+    this.chunkBytes = _isWeb ? 256 * 1024 : 1024 * 1024,
+    this.cacheBytes = _isWeb ? 256 << 20 : 512 << 20,
+    this.derivedCacheCount = 4,
+  });
+}
+
+/// Random access to a large .hsd recording without loading it into memory.
+///
+/// Opening a file indexes it in one sequential pass: it notes where each
+/// ~1 MB chunk starts, how samples map to time, and a summary pyramid
+/// (min, max, mean and standard deviation over buckets of 64, 256, 1024…
+/// samples) per port. Views are then answered from the pyramid, or by
+/// decoding just the chunks they cover, which are kept in a bounded cache.
+///
+/// The file can be used while it is being indexed: [index] grows and
+/// [onIndex] reports progress.
+///
+/// ```dart
+/// final file = await HsdFile.openInBackground(HsByteSourceSpec.path(path));
+/// final env = await file.envelope(HsEnvelopeRequest(
+///   channels: [for (var c = 0; c < 8; c++) HsChannelRef(0, c)],
+///   t0: 0, t1: 10, bins: 1000,
+/// ));
+/// ```
+abstract interface class HsdFile {
+  /// Open [source] and index it on the current isolate. Returns once the
+  /// header and the first chunk have been read.
+  static Future<HsdFile> open(
+    HsByteSource source, {
+    HsdFileOptions options = const HsdFileOptions(),
+  }) => LocalHsdFile.open(source, options: options);
+
+  /// Open the source described by [spec] in a background isolate where
+  /// available (native platforms), so indexing and decoding do not block
+  /// the caller's isolate. On the web, and for blobs, this is the same as
+  /// [open].
+  static Future<HsdFile> openInBackground(
+    HsByteSourceSpec spec, {
+    HsdFileOptions options = const HsdFileOptions(),
+  }) {
+    if (spec is HsBlobSourceSpec || !worker.isolatesSupported) {
+      return open(spec.open(), options: options);
+    }
+    return worker.openInIsolate(spec, options);
+  }
+
+  /// What is known about the file so far.
+  HsdIndex get index;
+
+  /// Index snapshots while indexing runs; the last one is complete.
+  Stream<HsdIndex> get onIndex;
+
+  /// Completes with the full index.
+  Future<HsdIndex> get indexed;
+
+  /// Progress of derived summaries (filtered views) being built. Request
+  /// the envelope again when one is done.
+  Stream<HsDerivedProgress> get onDerivedProgress;
+
+  /// The shape of some channels over a time range, for drawing.
+  Future<HsEnvelope> envelope(HsEnvelopeRequest request);
+
+  /// Full-resolution samples of some channels over a time range.
+  Future<HsSignalWindow> read(HsReadRequest request);
+
+  /// Stop indexing and release the file.
+  Future<void> close();
+}
+
+/// Channels of regular ports with the same rate, aligned on a common grid
+/// of *group ordinals*: `t = t0 + g / rate`.
+class _Group {
+  final List<HsChannelRef> channels;
+  final double rate;
+  final double t0;
+  final int length;
+  final Map<int, int> offsets;
+
+  _Group(this.channels, this.rate, this.t0, this.length, this.offsets);
+
+  String get key => channels.join(',');
+}
+
+class _DerivedBuild {
+  final String key;
+  final _Group group;
+  final HsDerivedSpec spec;
+  final HsdPyramid pyramid;
+  bool done = false;
+  bool cancelled = false;
+
+  _DerivedBuild(this.key, this.group, this.spec, int channels)
+    : pyramid = HsdPyramid(channels);
+}
+
+/// [HsdFile] on the current isolate.
+class LocalHsdFile implements HsdFile {
+  final HsByteSource _source;
+  final HsdFileOptions options;
+  final HsdIndexer _indexer;
+
+  final Map<int, HsdChunkData> _cache = {};
+  final Map<int, Future<HsdChunkData>> _pending = {};
+  int _cacheSize = 0;
+
+  final _indexController = StreamController<HsdIndex>.broadcast();
+  final _derivedController = StreamController<HsDerivedProgress>.broadcast();
+  final _indexed = Completer<HsdIndex>();
+  final _firstChunk = Completer<void>();
+  final Stopwatch _sinceSnapshot = Stopwatch()..start();
+  late HsdIndex _index;
+  bool _closed = false;
+
+  final Map<String, _DerivedBuild> _derived = {};
+
+  LocalHsdFile._(this._source, this.options)
+    : _indexer = HsdIndexer(_source, chunkBytes: options.chunkBytes) {
+    _index = _indexer.snapshot();
+  }
+
+  static Future<LocalHsdFile> open(
+    HsByteSource source, {
+    HsdFileOptions options = const HsdFileOptions(),
+  }) async {
+    final file = LocalHsdFile._(source, options);
+    unawaited(file._run());
+    await file._firstChunk.future;
+    return file;
+  }
+
+  Future<void> _run() async {
+    try {
+      await _indexer.run(onChunk: _onChunk, cancelled: () => _closed);
+      if (_closed) return;
+      _index = _indexer.snapshot();
+      _indexController.add(_index);
+      if (!_firstChunk.isCompleted) _firstChunk.complete();
+      _indexed.complete(_index);
+    } catch (e, s) {
+      if (!_firstChunk.isCompleted) _firstChunk.completeError(e, s);
+      if (!_indexed.isCompleted) _indexed.completeError(e, s);
+      _indexController.addError(e, s);
+    }
+  }
+
+  void _onChunk() {
+    if (!_firstChunk.isCompleted) {
+      _index = _indexer.snapshot();
+      _indexController.add(_index);
+      _firstChunk.complete();
+      _sinceSnapshot.reset();
+      return;
+    }
+    if (_sinceSnapshot.elapsedMilliseconds >= 200 && !_indexer.complete) {
+      _index = _indexer.snapshot();
+      _indexController.add(_index);
+      _sinceSnapshot.reset();
+    }
+  }
+
+  /// The indexer, for tests and tools.
+  HsdIndexer get indexer => _indexer;
+
+  @override
+  HsdIndex get index => _index;
+
+  @override
+  Stream<HsdIndex> get onIndex => _indexController.stream;
+
+  @override
+  Future<HsdIndex> get indexed => _indexed.future;
+
+  @override
+  Stream<HsDerivedProgress> get onDerivedProgress => _derivedController.stream;
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    for (final b in _derived.values) {
+      b.cancelled = true;
+    }
+    _cache.clear();
+    await _source.close();
+    await _indexController.close();
+    await _derivedController.close();
+  }
+
+  // -- chunks ---------------------------------------------------------------
+
+  /// Decoded chunk [index], from the cache or the file. With [keep] false a
+  /// decoded chunk is not added to the cache (for one-off full passes).
+  Future<HsdChunkData> chunk(int index, {bool keep = true}) {
+    final cached = _cache.remove(index);
+    if (cached != null) {
+      _cache[index] = cached; // most recently used
+      return Future.value(cached);
+    }
+    return _pending[index] ??= _decode(index, keep).whenComplete(() {
+      // A block body: returning the removed future would make this one
+      // wait for itself.
+      _pending.remove(index);
+    });
+  }
+
+  Future<HsdChunkData> _decode(int index, bool keep) async {
+    final c = _indexer.chunks[index];
+    final bytes = await _source.read(c.offset, c.length);
+    final data = _indexer.decodeChunk(c, bytes);
+    // A binary file is a single chunk that grows while indexing.
+    final stable = _indexer.complete || index < _indexer.chunks.length - 1;
+    if (keep && stable && !_closed) {
+      _cache[index] = data;
+      _cacheSize += data.sizeInBytes;
+      while (_cacheSize > options.cacheBytes && _cache.length > 1) {
+        final oldest = _cache.keys.first;
+        _cacheSize -= _cache.remove(oldest)!.sizeInBytes;
+      }
+    }
+    return data;
+  }
+
+  /// Index of the chunk holding ordinal [ordinal] of [port]: the last chunk
+  /// whose first ordinal is not after it.
+  int _chunkFor(int port, int ordinal) {
+    final chunks = _indexer.chunks;
+    var lo = 0, hi = chunks.length - 1, found = 0;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final first = chunks[mid].ports[port]?.firstOrdinal ?? 0;
+      if (first <= ordinal) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return found;
+  }
+
+  /// Copy ordinals [from, to) of [port], channels [channels], into [dest]
+  /// (one list per channel) starting at [destOffset].
+  Future<void> _readPort(
+    int port,
+    int from,
+    int to,
+    List<int> channels,
+    List<List<double>> dest,
+    int destOffset, {
+    bool keep = true,
+  }) async {
+    var k = _chunkFor(port, from);
+    var o = from;
+    while (o < to && k < _indexer.chunks.length) {
+      final state = _indexer.chunks[k].ports[port];
+      if (state == null || state.length == 0) {
+        k++;
+        continue;
+      }
+      final first = state.firstOrdinal;
+      final end = first + state.length;
+      if (end <= o) {
+        k++;
+        continue;
+      }
+      final data = await chunk(k, keep: keep);
+      final cols = data.ports[port];
+      if (cols != null) {
+        final a = math.max(o, first);
+        final z = math.min(to, end);
+        for (var j = 0; j < channels.length; j++) {
+          final src = cols.channels[channels[j]];
+          final d = dest[j];
+          final base = destOffset + (a - from);
+          for (var i = a; i < z; i++) {
+            d[base + i - a] = src[i - first];
+          }
+        }
+        o = z;
+      }
+      k++;
+    }
+  }
+
+  // -- groups ---------------------------------------------------------------
+
+  _Group _group(List<HsChannelRef> channels) {
+    if (channels.isEmpty) throw ArgumentError('No channels requested');
+    double? rate;
+    var t0 = double.infinity;
+    final infos = <int, HsdPortIndex>{};
+    for (final ch in channels) {
+      final info = _indexer.port(ch.port);
+      if (info == null) {
+        throw ArgumentError('Port ${ch.port} has no samples');
+      }
+      if (!info.regular) {
+        throw ArgumentError(
+          'Port ${ch.port} is irregular; use HsdIndex.irregular',
+        );
+      }
+      if (ch.channel < 0 || ch.channel >= info.channelCount) {
+        throw RangeError.range(ch.channel, 0, info.channelCount - 1, 'channel');
+      }
+      final r = info.samplingRate.toDouble();
+      if (rate != null && rate != r) {
+        throw ArgumentError('Channels have different sampling rates');
+      }
+      rate = r;
+      infos[ch.port] = info;
+      if (info.t0 < t0) t0 = info.t0;
+    }
+    var length = 0;
+    final offsets = <int, int>{};
+    for (final e in infos.entries) {
+      final off = ((e.value.t0 - t0) * rate!).round();
+      offsets[e.key] = off;
+      length = math.max(length, off + e.value.length);
+    }
+    return _Group(channels, rate!, t0, length, offsets);
+  }
+
+  /// Samples [from, to) of the group, one list per channel, NaN where a
+  /// port has no data.
+  Future<List<Float64List>> _readGroup(
+    _Group g,
+    int from,
+    int to, {
+    bool keep = true,
+  }) async {
+    final n = math.max(0, to - from);
+    final out = [
+      for (var i = 0; i < g.channels.length; i++)
+        Float64List(n)..fillRange(0, n, double.nan),
+    ];
+    final byPort = <int, List<int>>{};
+    for (var i = 0; i < g.channels.length; i++) {
+      (byPort[g.channels[i].port] ??= []).add(i);
+    }
+    for (final e in byPort.entries) {
+      final port = e.key;
+      final off = g.offsets[port]!;
+      final len = _indexer.port(port)!.length;
+      final a = math.max(0, from - off);
+      final z = math.min(len, to - off);
+      if (a >= z) continue;
+      await _readPort(
+        port,
+        a,
+        z,
+        [for (final i in e.value) g.channels[i].channel],
+        [for (final i in e.value) out[i]],
+        a + off - from,
+        keep: keep,
+      );
+    }
+    return out;
+  }
+
+  /// Samples [from, to) of the group with [spec] applied, reading extra
+  /// data on each side so filters settle.
+  Future<List<Float64List>> _derivedWindow(
+    _Group g,
+    int from,
+    int to,
+    HsDerivedSpec spec, {
+    bool keep = true,
+  }) async {
+    if (spec.isIdentity) return _readGroup(g, from, to, keep: keep);
+    final pad = spec.padSamples(g.rate);
+    final a = math.max(0, from - pad);
+    final z = math.min(g.length, to + pad);
+    final cols = await _readGroup(g, a, math.max(a, z), keep: keep);
+    if (spec.averageReference) {
+      averageReference(cols, exclude: spec.exclude);
+    }
+    if (spec.filters) {
+      final sos = Sos.display(
+        g.rate,
+        highpass: spec.highpass,
+        notch: spec.notch,
+      );
+      for (final col in cols) {
+        var s = 0;
+        while (s < col.length && col[s].isNaN) {
+          s++;
+        }
+        var e = col.length;
+        while (e > s && col[e - 1].isNaN) {
+          e--;
+        }
+        if (e - s > 1) sos.filtfilt(Float64List.sublistView(col, s, e));
+      }
+    }
+    final n = math.max(0, to - from);
+    final start = from - a;
+    final out = [
+      for (final col in cols) Float64List.sublistView(col, start, start + n),
+    ];
+    final meanOf = spec.meanOf;
+    if (meanOf != null) {
+      final mean = Float64List(n);
+      for (var i = 0; i < n; i++) {
+        var sum = 0.0;
+        var count = 0;
+        for (final c in meanOf) {
+          final v = out[c][i];
+          if (v.isNaN) continue;
+          sum += v;
+          count++;
+        }
+        mean[i] = count == 0 ? double.nan : sum / count;
+      }
+      out.add(mean);
+    }
+    return out;
+  }
+
+  // -- derived summaries ----------------------------------------------------
+
+  /// The finished derived pyramid for [spec], or null while it is built.
+  /// Building starts once the file is fully indexed.
+  HsdPyramid? _derivedPyramid(_Group g, HsDerivedSpec spec) {
+    final key = '${g.key}|${spec.key}';
+    final existing = _derived.remove(key);
+    if (existing != null) {
+      _derived[key] = existing; // most recently used
+      return existing.done ? existing.pyramid : null;
+    }
+    if (!_indexer.complete) return null;
+    for (final b in _derived.values) {
+      if (!b.done) b.cancelled = true;
+    }
+    _derived.removeWhere((_, b) => b.cancelled);
+    final outputs = g.channels.length + (spec.meanOf != null ? 1 : 0);
+    final build = _DerivedBuild(key, g, spec, outputs);
+    _derived[key] = build;
+    final finished = _derived.values.where((b) => b.done).toList();
+    for (var i = 0; i < finished.length - options.derivedCacheCount; i++) {
+      _derived.remove(finished[i].key);
+    }
+    unawaited(_build(build));
+    return null;
+  }
+
+  Future<void> _build(_DerivedBuild b) async {
+    const block = 1 << 16;
+    final total = b.group.length;
+    for (var from = 0; from < total; from += block) {
+      if (b.cancelled || _closed) return;
+      final to = math.min(total, from + block);
+      final cols = await _derivedWindow(b.group, from, to, b.spec, keep: false);
+      b.pyramid.addColumns(cols, 0, to - from);
+      if (!_derivedController.isClosed) {
+        _derivedController.add(HsDerivedProgress(b.key, to / total, false));
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+    if (b.cancelled || _closed) return;
+    b.pyramid.finish();
+    b.done = true;
+    if (!_derivedController.isClosed) {
+      _derivedController.add(HsDerivedProgress(b.key, 1, true));
+    }
+  }
+
+  // -- requests -------------------------------------------------------------
+
+  @override
+  Future<HsSignalWindow> read(HsReadRequest r) async {
+    final g = _group(r.channels);
+    // Samples whose time is within [t0, t1), allowing for rounding.
+    final from = ((r.t0 - g.t0) * g.rate - 1e-6).ceil().clamp(0, g.length);
+    final to = ((r.t1 - g.t0) * g.rate - 1e-6).ceil().clamp(from, g.length);
+    final cols = await _derivedWindow(g, from, to, r.derived);
+    return HsSignalWindow(g.t0 + from / g.rate, g.rate, [
+      for (final c in cols) Float32List.fromList(c),
+    ]);
+  }
+
+  @override
+  Future<HsEnvelope> envelope(HsEnvelopeRequest r) async {
+    final g = _group(r.channels);
+    final spec = r.derived;
+    final bins = math.max(1, r.bins);
+    final outputs = g.channels.length + (spec.meanOf != null ? 1 : 0);
+    final startF = (r.t0 - g.t0) * g.rate; // fractional group ordinal
+    final span = math.max(0.0, (r.t1 - r.t0) * g.rate);
+    final spb = span / bins;
+
+    if (spb < HsdPyramid.baseBucket) {
+      final from = startF.floor().clamp(0, g.length);
+      final to = ((r.t1 - g.t0) * g.rate).ceil().clamp(from, g.length);
+      final cols = await _derivedWindow(g, from, to, spec);
+      final stats = [for (final c in cols) _stats(c)];
+      if (spb <= 2) {
+        final values = [for (final c in cols) Float32List.fromList(c)];
+        return HsEnvelope(
+          samples: true,
+          start: g.t0 + from / g.rate,
+          step: 1 / g.rate,
+          min: values,
+          max: values,
+          stats: stats,
+          samplingRate: g.rate,
+        );
+      }
+      final mins = [for (var c = 0; c < outputs; c++) _nanList(bins)];
+      final maxs = [for (var c = 0; c < outputs; c++) _nanList(bins)];
+      final means = r.binStats
+          ? [for (var c = 0; c < outputs; c++) _nanList(bins)]
+          : null;
+      final stds = r.binStats
+          ? [for (var c = 0; c < outputs; c++) _nanList(bins)]
+          : null;
+      final acc = r.binStats ? HsStats() : null;
+      for (var c = 0; c < cols.length; c++) {
+        final col = cols[c], mn = mins[c], mx = maxs[c];
+        var current = -1;
+        for (var i = 0; i < col.length; i++) {
+          final v = col[i];
+          if (v.isNaN) continue;
+          final b = ((from + i - startF) / spb).floor();
+          if (b < 0 || b >= bins) continue;
+          final lo = mn[b];
+          if (lo.isNaN || v < lo) mn[b] = v;
+          final hi = mx[b];
+          if (hi.isNaN || v > hi) mx[b] = v;
+          if (acc != null) {
+            if (b != current) {
+              if (current >= 0) {
+                means![c][current] = acc.mean;
+                stds![c][current] = acc.std;
+              }
+              acc.clear();
+              current = b;
+            }
+            acc.merge(v, v, v, 0, 1);
+          }
+        }
+        if (acc != null && current >= 0) {
+          means![c][current] = acc.mean;
+          stds![c][current] = acc.std;
+        }
+      }
+      return HsEnvelope(
+        samples: false,
+        start: r.t0,
+        step: (r.t1 - r.t0) / bins,
+        min: mins,
+        max: maxs,
+        stats: stats,
+        samplingRate: g.rate,
+        binMean: means,
+        binStd: stds,
+      );
+    }
+
+    // Enough samples per bin to use a summary pyramid.
+    HsdPyramid? derived;
+    var approximate = false;
+    if (!spec.isIdentity) {
+      derived = _derivedPyramid(g, spec);
+      approximate = derived == null;
+    }
+    final mins = [for (var c = 0; c < outputs; c++) _nanList(bins)];
+    final maxs = [for (var c = 0; c < outputs; c++) _nanList(bins)];
+    final stats = [for (var c = 0; c < outputs; c++) HsStats()];
+    final range = Float64List(2);
+    final means = r.binStats
+        ? [for (var c = 0; c < outputs; c++) _nanList(bins)]
+        : null;
+    final stds = r.binStats
+        ? [for (var c = 0; c < outputs; c++) _nanList(bins)]
+        : null;
+    final binStat = HsStats();
+
+    void fill(HsdPyramid p, int pc, int oc, int offset) {
+      var level = 0;
+      while (level + 1 < p.levelCount &&
+          HsdPyramid.bucketSize(level + 1) <= spb) {
+        level++;
+      }
+      final size = HsdPyramid.bucketSize(level);
+      final mn = mins[oc], mx = maxs[oc];
+      for (var b = 0; b < bins; b++) {
+        final a = startF + b * spb - offset;
+        final z = a + spb;
+        final ba = (a / size).floor();
+        final bz = (z / size).ceil();
+        if (p.range(level, pc, ba, bz, range)) {
+          mn[b] = range[0];
+          mx[b] = range[1];
+        }
+        if (means != null) {
+          binStat.clear();
+          p.reduce(level, pc, ba, bz, binStat);
+          means[oc][b] = binStat.mean;
+          stds![oc][b] = binStat.std;
+        }
+      }
+      p.reduce(
+        level,
+        pc,
+        ((startF - offset) / size).floor(),
+        ((startF + span - offset) / size).ceil(),
+        stats[oc],
+      );
+    }
+
+    for (var c = 0; c < outputs; c++) {
+      if (derived != null) {
+        fill(derived, c, c, 0);
+      } else if (c < g.channels.length) {
+        final ch = g.channels[c];
+        final p = _indexer.pyramid(ch.port);
+        if (p != null) fill(p, ch.channel, c, g.offsets[ch.port]!);
+      }
+    }
+    return HsEnvelope(
+      samples: false,
+      start: r.t0,
+      step: (r.t1 - r.t0) / bins,
+      min: mins,
+      max: maxs,
+      stats: stats,
+      samplingRate: g.rate,
+      approximate: approximate,
+      binMean: means,
+      binStd: stds,
+    );
+  }
+
+  static Float32List _nanList(int n) =>
+      Float32List(n)..fillRange(0, n, double.nan);
+
+  static HsStats _stats(List<double> x) {
+    var n = 0;
+    var mn = double.infinity, mx = double.negativeInfinity;
+    var shift = double.nan;
+    var sum = 0.0, sumSq = 0.0;
+    for (final v in x) {
+      if (v.isNaN) continue;
+      if (n == 0) shift = v;
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+      final d = v - shift;
+      sum += d;
+      sumSq += d * d;
+      n++;
+    }
+    if (n == 0) return HsStats();
+    final m = sum / n;
+    final variance = sumSq / n - m * m;
+    return HsStats(mn, mx, shift + m, math.sqrt(math.max(0, variance)), n);
+  }
+}

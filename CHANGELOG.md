@@ -1,3 +1,24 @@
+# libhyperscanner changelog
+
+## 0.2.0
+
+* `HsdFile`: random access to large `.hsd` recordings without loading them
+  into memory. One indexing pass records where each chunk of the file
+  starts, how samples map to time (lost samples are interpolated), and a
+  summary pyramid (min, max, mean, std) per port. Views of any length are
+  answered from the pyramid or by decoding only the chunks they cover, with
+  a bounded cache. `HsdFile.openInBackground` runs this in an isolate on
+  native platforms.
+* Derived views: average reference, high-pass and notch filters
+  (zero-phase) and a mean trace, with background-built summaries for
+  zoomed-out views.
+* `HsByteSource`: file access by path (native), `Blob` (web) or bytes.
+* DSP: `Sos` (Butterworth high-pass and notch design matching SciPy,
+  `filtfilt`), `SosStreamFilter` for causal filtering of live data, and
+  `averageReference`.
+* `HsStreamParser` accepts an `HsSampleSink` to receive samples without
+  building blocks, and no longer allocates a frame per sample.
+
 ## 0.1.0
 
 * Pure-Dart port of the hyperscanner_lib protocol: configuration commands,

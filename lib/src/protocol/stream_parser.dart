@@ -61,6 +61,24 @@ class HsParseResult {
   bool get isEmpty => blocks.isEmpty && events.isEmpty;
 }
 
+/// Receives each decoded sample from an [HsStreamParser] instead of
+/// collecting them into [HsParseResult.blocks].
+///
+/// This avoids building blocks for readers that store samples in their own
+/// layout, such as [HsdFile] indexing a large file.
+abstract interface class HsSampleSink {
+  /// One decoded sample of [portIdx]. [scaled] holds [channelCount] values
+  /// in physical units and is reused for the next sample, so copy what you
+  /// keep.
+  void sample(
+    int portIdx,
+    int sampleIdx,
+    int sampleRefIdx,
+    Float64List scaled,
+    int channelCount,
+  );
+}
+
 /// Parses a Hyperscanner byte stream: configuration commands, device errors
 /// and samples, in ASCII hex or binary format
 /// ([DeviceProperties.asciiDataFormat]).
@@ -99,15 +117,24 @@ class HsStreamParser {
   Float64List _scaled = Float64List(64);
   List<int> _unscaled = List<int>.filled(64, 0);
 
+  /// Decoded sample frame, reused between samples.
+  Uint8List _frame = Uint8List(64);
+
+  /// Receives samples instead of [HsParseResult.blocks] when set.
+  final HsSampleSink? sink;
+
   /// A parser for a live device stream, with [config] (usually from the
   /// connection handshake) or an empty configuration.
-  HsStreamParser({HsConfig? config})
+  ///
+  /// With a [sink], samples are passed to it and [HsParseResult.blocks] stays
+  /// empty.
+  HsStreamParser({HsConfig? config, this.sink})
     : config = config ?? HsConfig(),
       _inHeader = false;
 
   /// A parser for an .hsd file: the stream starts with a header of
   /// configuration lines (`StreamFile::open`).
-  HsStreamParser.hsd({HsConfig? config})
+  HsStreamParser.hsd({HsConfig? config, this.sink})
     : config = config ?? HsConfig(),
       _inHeader = true;
 
@@ -301,7 +328,8 @@ class HsStreamParser {
     if (ascii) {
       final need = 1 + len * 2 + 1; // port char, hex pairs, newline
       if (_end - _start < need) return false;
-      final frame = Uint8List(len + 1);
+      if (_frame.length < len + 1) _frame = Uint8List(len + 1);
+      final frame = _frame;
       frame[0] = first;
       var h = _start + 1;
       for (var i = 1; i <= len; i++) {
@@ -328,15 +356,13 @@ class HsStreamParser {
         return true;
       }
       _start += need;
-      _handleSampleFrame(frame, port);
+      _handleSampleFrame(frame, len + 1, port);
     } else {
       final need = 1 + len;
       if (_end - _start < need) return false;
-      final frame = Uint8List.fromList(
-        Uint8List.sublistView(_buf, _start, _start + need),
-      );
+      final frame = Uint8List.sublistView(_buf, _start, _start + need);
       _start += need;
-      _handleSampleFrame(frame, port);
+      _handleSampleFrame(frame, need, port);
     }
     return true;
   }
@@ -362,10 +388,15 @@ class HsStreamParser {
     _applyCommand(from, to, record: true);
   }
 
-  /// Decode one sample (`parse_sample_raw`). [frame] holds the port index
-  /// character, the sample index and the channel data.
-  void _handleSampleFrame(Uint8List frame, ExtensionPort port) {
-    if (frame.length <= 2) {
+  /// Decode one sample (`parse_sample_raw`). The first [frameLength] bytes
+  /// of [frame] hold the port index character, the sample index and the
+  /// channel data.
+  void _handleSampleFrame(
+    Uint8List frame,
+    int frameLength,
+    ExtensionPort port,
+  ) {
+    if (frameLength <= 2) {
       _markCorrupt('Sample too short');
       return;
     }
@@ -408,7 +439,7 @@ class HsStreamParser {
       while (bitsLeft > 0 && iByte < sampleLengthBytes + 2) {
         // C++: reads past the end of the sample if the channel bits do not
         // fill whole bytes; missing bytes read as 0 here.
-        final byte = iByte < frame.length ? frame[iByte] : 0;
+        final byte = iByte < frameLength ? frame[iByte] : 0;
         if (bitsLeft > 8 && bitPos == 7) {
           // A whole byte
           raw = raw * 256 + byte;
@@ -446,7 +477,7 @@ class HsStreamParser {
       _scaled[ch] = raw.toDouble() * props.oneLsb;
     }
 
-    _recorder?.writeSample(frame);
+    _recorder?.writeSample(frame, frameLength);
 
     final last = _lastSampleIdx[portIdx];
     if (last != -1 && sampleIdx != (last + 1) % 256) {
@@ -455,6 +486,12 @@ class HsStreamParser {
       );
     }
     _lastSampleIdx[portIdx] = sampleIdx;
+
+    final sink = this.sink;
+    if (sink != null) {
+      sink.sample(portIdx, sampleIdx, sampleRefIdx, _scaled, nChannels);
+      return;
+    }
 
     var builder = _builders[portIdx];
     // Unsigned 32-bit values do not fit an Int32List.
