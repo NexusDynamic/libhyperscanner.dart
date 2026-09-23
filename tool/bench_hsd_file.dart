@@ -29,8 +29,10 @@ Future<void> main(List<String> args) async {
   for (final p in index.ports.values) {
     print('  $p');
   }
-  print('  lost ${index.lostSampleCount}, corrupt ${index.corruptSampleCount}, '
-      'events ${index.events.length}');
+  print(
+    '  lost ${index.lostSampleCount}, corrupt ${index.corruptSampleCount}, '
+    'events ${index.events.length}',
+  );
 
   final port = index.ports.values.firstWhere((p) => p.regular);
   final channels = [
@@ -80,15 +82,29 @@ Future<void> main(List<String> args) async {
   final spec = const HsDerivedSpec(highpass: 0.5, notch: 50);
   final built = Stopwatch()..start();
   await file.envelope(
-    HsEnvelopeRequest(channels: channels, t0: 0, t1: d, bins: 2000, derived: spec),
+    HsEnvelopeRequest(
+      channels: channels,
+      t0: 0,
+      t1: d,
+      bins: 2000,
+      derived: spec,
+    ),
   );
   await file.onDerivedProgress.firstWhere((p) => p.done);
-  print('derived summary of port ${port.portIdx} built in '
-      '${built.elapsedMilliseconds} ms');
+  print(
+    'derived summary of port ${port.portIdx} built in '
+    '${built.elapsedMilliseconds} ms',
+  );
   await timed(
     'filtered whole file from derived summary',
     () => file.envelope(
-      HsEnvelopeRequest(channels: channels, t0: 0, t1: d, bins: 2000, derived: spec),
+      HsEnvelopeRequest(
+        channels: channels,
+        t0: 0,
+        t1: d,
+        bins: 2000,
+        derived: spec,
+      ),
     ),
   );
   print('max RSS ${ProcessInfo.maxRss ~/ (1 << 20)} MB');
