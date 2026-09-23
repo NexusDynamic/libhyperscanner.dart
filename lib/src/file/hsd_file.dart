@@ -400,9 +400,7 @@ class LocalHsdFile implements HsdFile {
     final a = math.max(0, from - pad);
     final z = math.min(g.length, to + pad);
     final cols = await _readGroup(g, a, math.max(a, z), keep: keep);
-    if (spec.averageReference) {
-      averageReference(cols, exclude: spec.exclude);
-    }
+    applyReference(cols, spec);
     if (spec.filters) {
       final sos = Sos.display(
         g.rate,

@@ -1,5 +1,18 @@
 # libhyperscanner changelog
 
+## 0.3.0
+
+* `HsDerivedSpec.referenceOf`: re-reference to one channel or to the mean
+  of a set (e.g. linked ears), for files and live data. `referenceTo` and
+  `applyReference` do the work; `averageReference` uses them.
+* `HsLiveProcessor`: causal referencing, filtering and mean trace for live
+  data, processed block by block into a ring buffer, so redrawing a window
+  no longer re-filters it.
+* `HsQualityTracker`: flags channels whose line noise or amplitude is far
+  above the median, or that are flat (the Python live viewer's bad-channel
+  detection).
+* `SosStreamFilter.reset` takes an optional channel.
+
 ## 0.2.0
 
 * `HsdFile`: random access to large `.hsd` recordings without loading them

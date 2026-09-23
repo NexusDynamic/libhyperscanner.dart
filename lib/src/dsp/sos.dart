@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../file/hsd_requests.dart';
+
 /// A cascade of second-order IIR sections (biquads), as in SciPy's `sos`
 /// format: each section is `b0 b1 b2 a0 a1 a2`, with `a0 == 1`.
 class Sos {
@@ -195,8 +197,15 @@ class SosStreamFilter {
 
   bool get active => !sos.isEmpty;
 
-  /// Forget the state; the next sample starts in steady state again.
-  void reset() => _state.fillRange(0, channelCount, null);
+  /// Forget the state of [channel], or of all channels; the next sample
+  /// starts in steady state again.
+  void reset([int? channel]) {
+    if (channel != null) {
+      _state[channel] = null;
+    } else {
+      _state.fillRange(0, channelCount, null);
+    }
+  }
 
   /// Filter [x] of [channel] in place.
   void process(int channel, List<double> x, {int from = 0, int? to}) {
@@ -222,18 +231,31 @@ class SosStreamFilter {
 void averageReference(
   List<List<double>> columns, {
   Set<int> exclude = const {},
+}) => referenceTo(columns, [
+  for (var c = 0; c < columns.length; c++)
+    if (!exclude.contains(c)) c,
+]);
+
+/// Re-reference [columns] to the mean of [channels], in place, from sample
+/// [from] to [to] (exclusive). Every channel is re-referenced, including
+/// those in [channels]. NaN values are left out of the mean.
+void referenceTo(
+  List<List<double>> columns,
+  List<int> channels, {
+  int from = 0,
+  int? to,
 }) {
   if (columns.isEmpty) return;
-  final good = [
-    for (var c = 0; c < columns.length; c++)
-      if (!exclude.contains(c)) c,
+  final ref = [
+    for (final c in channels)
+      if (c >= 0 && c < columns.length) c,
   ];
-  if (good.isEmpty) return;
-  final n = columns.first.length;
-  for (var i = 0; i < n; i++) {
+  if (ref.isEmpty) return;
+  to ??= columns.first.length;
+  for (var i = from; i < to; i++) {
     var sum = 0.0;
     var count = 0;
-    for (final c in good) {
+    for (final c in ref) {
       final v = columns[c][i];
       if (v.isNaN) continue;
       sum += v;
@@ -244,5 +266,28 @@ void averageReference(
     for (final col in columns) {
       col[i] -= m;
     }
+  }
+}
+
+/// Apply the referencing of [spec] to [columns] in place, over samples
+/// [from] to [to] (exclusive).
+void applyReference(
+  List<List<double>> columns,
+  HsDerivedSpec spec, {
+  int from = 0,
+  int? to,
+}) {
+  if (spec.averageReference) {
+    referenceTo(
+      columns,
+      [
+        for (var c = 0; c < columns.length; c++)
+          if (!spec.exclude.contains(c)) c,
+      ],
+      from: from,
+      to: to,
+    );
+  } else if (spec.referenceOf != null) {
+    referenceTo(columns, spec.referenceOf!, from: from, to: to);
   }
 }

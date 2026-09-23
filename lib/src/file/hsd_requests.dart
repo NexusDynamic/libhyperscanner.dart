@@ -20,11 +20,12 @@ class HsChannelRef {
   String toString() => 'P$port:$channel';
 }
 
-/// Processing applied to a set of channels for display: average
-/// reference, high-pass and notch filters (zero-phase), and a mean trace.
+/// Processing applied to a set of channels for display: re-referencing
+/// (average, or to chosen channels), high-pass and notch filters
+/// (zero-phase), and a mean trace.
 ///
-/// Channel numbers in [exclude] and [meanOf] are indices into the
-/// request's channel list, not device channel numbers.
+/// Channel numbers in [exclude], [referenceOf] and [meanOf] are indices
+/// into the request's channel list, not device channel numbers.
 class HsDerivedSpec {
   /// High-pass cutoff in Hz; 0 for none.
   final double highpass;
@@ -38,6 +39,11 @@ class HsDerivedSpec {
   /// Channels left out of the average reference (e.g. bad channels).
   final Set<int> exclude;
 
+  /// If not null (and [averageReference] is off), subtract the mean of
+  /// these channels from every channel: one channel for a single-channel
+  /// reference, several for e.g. linked ears.
+  final List<int>? referenceOf;
+
   /// If not null, an extra output channel holds the mean of these channels
   /// (after referencing and filtering).
   final List<int>? meanOf;
@@ -47,6 +53,7 @@ class HsDerivedSpec {
     this.notch = 0,
     this.averageReference = false,
     this.exclude = const {},
+    this.referenceOf,
     this.meanOf,
   });
 
@@ -55,7 +62,11 @@ class HsDerivedSpec {
   bool get filters => highpass > 0 || notch > 0;
 
   /// Whether this leaves the data unchanged.
-  bool get isIdentity => !filters && !averageReference && meanOf == null;
+  bool get isIdentity => !filters && !references && meanOf == null;
+
+  /// Whether the channels are re-referenced.
+  bool get references =>
+      averageReference || (referenceOf != null && referenceOf!.isNotEmpty);
 
   /// Samples of real data to read on each side of a window so the filters
   /// settle before the part that is shown.
@@ -72,8 +83,9 @@ class HsDerivedSpec {
   /// A key that identifies this processing, for caching.
   String get key {
     final ex = exclude.toList()..sort();
+    final ref = [...?referenceOf]..sort();
     return 'hp=$highpass;n=$notch;ref=$averageReference;ex=${ex.join(',')};'
-        'mean=${meanOf?.join(',')}';
+        'refof=${ref.join(',')};mean=${meanOf?.join(',')}';
   }
 
   @override

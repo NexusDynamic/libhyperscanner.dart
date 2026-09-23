@@ -6,6 +6,8 @@
 /// and Windows, and WebSerial in browsers.
 library;
 
+export 'src/dsp/live_processor.dart';
+export 'src/dsp/quality.dart';
 export 'src/dsp/sos.dart';
 export 'src/file/byte_source.dart';
 export 'src/file/hsd_file.dart' show HsdFile, HsdFileOptions;

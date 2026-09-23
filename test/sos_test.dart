@@ -74,4 +74,30 @@ void main() {
     expect(cols[1], [1.0, 1.0]);
     expect(cols[2][0], 98.0);
   });
+
+  test('referenceTo one channel and a subset', () {
+    final cols = [
+      [1.0, 2.0],
+      [3.0, 5.0],
+      [5.0, double.nan],
+    ];
+    referenceTo(cols, [1]);
+    expect(cols[0], [-2.0, -3.0]);
+    expect(cols[1], [0.0, 0.0]);
+    final linked = [
+      [1.0, 2.0],
+      [3.0, 4.0],
+      [5.0, double.nan],
+    ];
+    referenceTo(linked, [0, 2]);
+    expect(linked[1], [0.0, 2.0]); // mean of 1 and 5; then only 2
+  });
+
+  test('derived spec key and identity include referenceOf', () {
+    const a = HsDerivedSpec(referenceOf: [0]);
+    const b = HsDerivedSpec(referenceOf: [1]);
+    expect(a == b, isFalse);
+    expect(a.isIdentity, isFalse);
+    expect(const HsDerivedSpec(referenceOf: []).isIdentity, isTrue);
+  });
 }
