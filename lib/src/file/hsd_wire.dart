@@ -417,6 +417,7 @@ WireMap encodeOptions(HsdFileOptions o) => {
   'cacheBytes': o.cacheBytes,
   'derivedCacheCount': o.derivedCacheCount,
   'indexSliceUs': o.indexSlice.inMicroseconds,
+  'filteredCacheBytes': o.filteredCacheBytes,
 };
 
 HsdFileOptions decodeOptions(Map<Object?, Object?> m) => HsdFileOptions(
@@ -424,4 +425,5 @@ HsdFileOptions decodeOptions(Map<Object?, Object?> m) => HsdFileOptions(
   cacheBytes: _int(m['cacheBytes']),
   derivedCacheCount: _int(m['derivedCacheCount']),
   indexSlice: Duration(microseconds: _int(m['indexSliceUs'])),
+  filteredCacheBytes: _int(m['filteredCacheBytes']),
 );

@@ -32,6 +32,10 @@ class HsdFileOptions {
   /// Short where indexing shares the UI thread (the web without a worker).
   final Duration indexSlice;
 
+  /// Memory budget for filtered data kept between requests, so a view that
+  /// moves a little (scrolling) is not filtered again.
+  final int filteredCacheBytes;
+
   const HsdFileOptions({
     this.chunkBytes = _isWeb ? 256 * 1024 : 1024 * 1024,
     this.cacheBytes = _isWeb ? 256 << 20 : 512 << 20,
@@ -39,6 +43,7 @@ class HsdFileOptions {
     this.indexSlice = _isWeb
         ? const Duration(milliseconds: 12)
         : const Duration(milliseconds: 50),
+    this.filteredCacheBytes = _isWeb ? 32 << 20 : 64 << 20,
   });
 
   HsdFileOptions copyWith({
@@ -46,11 +51,13 @@ class HsdFileOptions {
     int? cacheBytes,
     int? derivedCacheCount,
     Duration? indexSlice,
+    int? filteredCacheBytes,
   }) => HsdFileOptions(
     chunkBytes: chunkBytes ?? this.chunkBytes,
     cacheBytes: cacheBytes ?? this.cacheBytes,
     derivedCacheCount: derivedCacheCount ?? this.derivedCacheCount,
     indexSlice: indexSlice ?? this.indexSlice,
+    filteredCacheBytes: filteredCacheBytes ?? this.filteredCacheBytes,
   );
 }
 
@@ -177,6 +184,23 @@ class LocalHsdFile implements HsdFile {
 
   final Map<String, _DerivedBuild> _derived = {};
 
+  // Filtered tiles of [_tileSize] group ordinals, see [_filtered].
+  static const int _tileSize = 1 << 14;
+  final Map<String, List<Float32List>> _tiles = {};
+  final Map<String, Future<List<Float32List>>> _tilesPending = {};
+  int _tileBytes = 0;
+
+  /// [read] and [envelope] calls running. Background work (summaries,
+  /// prefetching) gives way to them, see [_giveWay].
+  int _requests = 0;
+  final Stopwatch _sinceGiveWay = Stopwatch()..start();
+
+  /// Filtered tiles served from memory and computed, for tests and tools.
+  int tileHits = 0, tileMisses = 0;
+
+  /// Bytes of filtered tiles kept (within [HsdFileOptions.filteredCacheBytes]).
+  int get tileCacheBytes => _tileBytes;
+
   LocalHsdFile._(this._source, this.options)
     : _indexer = HsdIndexer(_source, chunkBytes: options.chunkBytes) {
     _index = _indexer.snapshot();
@@ -249,6 +273,7 @@ class LocalHsdFile implements HsdFile {
       b.cancelled = true;
     }
     _cache.clear();
+    _tiles.clear();
     await _source.close();
     await _indexController.close();
     await _derivedController.close();
@@ -307,14 +332,16 @@ class LocalHsdFile implements HsdFile {
   }
 
   /// Copy ordinals [from, to) of [port], channels [channels], into [dest]
-  /// (one list per channel) starting at [destOffset].
+  /// (one list per channel) starting at [destOffset]. Chunks decoded for
+  /// one port are kept in [scratch] for the next.
   Future<void> _readPort(
     int port,
     int from,
     int to,
     List<int> channels,
     List<List<double>> dest,
-    int destOffset, {
+    int destOffset,
+    Map<int, HsdChunkData> scratch, {
     bool keep = true,
   }) async {
     var k = _chunkFor(port, from);
@@ -331,7 +358,8 @@ class LocalHsdFile implements HsdFile {
         k++;
         continue;
       }
-      final data = await chunk(k, keep: keep);
+      if (!keep) await _giveWay();
+      final data = scratch[k] ??= await chunk(k, keep: keep);
       final cols = data.ports[port];
       if (cols != null) {
         final a = math.max(o, first);
@@ -405,6 +433,8 @@ class LocalHsdFile implements HsdFile {
     for (var i = 0; i < g.channels.length; i++) {
       (byPort[g.channels[i].port] ??= []).add(i);
     }
+    // Ports share chunks: decode each once, even when not cached (keep).
+    final scratch = <int, HsdChunkData>{};
     for (final e in byPort.entries) {
       final port = e.key;
       final off = g.offsets[port]!;
@@ -419,6 +449,7 @@ class LocalHsdFile implements HsdFile {
         [for (final i in e.value) g.channels[i].channel],
         [for (final i in e.value) out[i]],
         a + off - from,
+        scratch,
         keep: keep,
       );
     }
@@ -426,7 +457,8 @@ class LocalHsdFile implements HsdFile {
   }
 
   /// Samples [from, to) of the group with [spec] applied, reading extra
-  /// data on each side so filters settle.
+  /// data on each side so filters settle. With [keep], filtered data comes
+  /// from (and goes to) the tile cache, see [_filtered].
   Future<List<Float64List>> _derivedWindow(
     _Group g,
     int from,
@@ -435,6 +467,38 @@ class LocalHsdFile implements HsdFile {
     bool keep = true,
   }) async {
     if (spec.isIdentity) return _readGroup(g, from, to, keep: keep);
+    final out = keep && spec.filters
+        ? await _filtered(g, from, to, spec)
+        : await _referencedAndFiltered(g, from, to, spec, keep: keep);
+    final meanOf = spec.meanOf;
+    if (meanOf != null) {
+      final n = math.max(0, to - from);
+      final mean = Float64List(n);
+      for (var i = 0; i < n; i++) {
+        var sum = 0.0;
+        var count = 0;
+        for (final c in meanOf) {
+          final v = out[c][i];
+          if (v.isNaN) continue;
+          sum += v;
+          count++;
+        }
+        mean[i] = count == 0 ? double.nan : sum / count;
+      }
+      out.add(mean);
+    }
+    return out;
+  }
+
+  /// The requested channels over [from, to), re-referenced and filtered as
+  /// [spec] says (without its mean trace).
+  Future<List<Float64List>> _referencedAndFiltered(
+    _Group g,
+    int from,
+    int to,
+    HsDerivedSpec spec, {
+    bool keep = true,
+  }) async {
     final pad = spec.padSamples(g.rate);
     final a = math.max(0, from - pad);
     final z = math.min(g.length, to + pad);
@@ -456,30 +520,110 @@ class LocalHsdFile implements HsdFile {
           e--;
         }
         if (e - s > 1) sos.filtfilt(Float64List.sublistView(col, s, e));
+        if (!keep) await _giveWay();
       }
     }
     final n = math.max(0, to - from);
     final start = from - a;
-    final out = [
+    return [
       for (final col in cols) Float64List.sublistView(col, start, start + n),
     ];
-    final meanOf = spec.meanOf;
-    if (meanOf != null) {
-      final mean = Float64List(n);
-      for (var i = 0; i < n; i++) {
-        var sum = 0.0;
-        var count = 0;
-        for (final c in meanOf) {
-          final v = out[c][i];
-          if (v.isNaN) continue;
-          sum += v;
-          count++;
+  }
+
+  /// Like [_referencedAndFiltered], stitched from filtered tiles of
+  /// [_tileSize] ordinals that are kept between requests: scrolling a view
+  /// re-uses them instead of filtering again. The neighbouring tiles are
+  /// computed afterwards while nothing else is asked for.
+  Future<List<Float64List>> _filtered(
+    _Group g,
+    int from,
+    int to,
+    HsDerivedSpec spec,
+  ) async {
+    final n = math.max(0, to - from);
+    final out = [
+      for (var i = 0; i < g.channels.length; i++)
+        Float64List(n)..fillRange(0, n, double.nan),
+    ];
+    if (n == 0) return out;
+    final first = from ~/ _tileSize, last = (to - 1) ~/ _tileSize;
+    for (var t = first; t <= last; t++) {
+      final tile = await _tile(g, spec, t);
+      final base = t * _tileSize;
+      final a = math.max(from, base);
+      final z = math.min(to, base + _tileSize);
+      for (var c = 0; c < out.length; c++) {
+        final src = tile[c], dst = out[c];
+        for (var i = a; i < z && i - base < src.length; i++) {
+          dst[i - from] = src[i - base];
         }
-        mean[i] = count == 0 ? double.nan : sum / count;
       }
-      out.add(mean);
     }
+    unawaited(_prefetch(g, spec, [first - 1, last + 1]));
     return out;
+  }
+
+  /// Filtered tile [t] of [g], from the cache or computed. Cached once its
+  /// data (with the filters' padding) is all indexed.
+  Future<List<Float32List>> _tile(_Group g, HsDerivedSpec spec, int t) {
+    final key = '${g.key}|${spec.key}|$t';
+    final cached = _tiles.remove(key);
+    if (cached != null) {
+      tileHits++;
+      _tiles[key] = cached; // most recently used
+      return Future.value(cached);
+    }
+    return _tilesPending[key] ??=
+        () async {
+          tileMisses++;
+          final from = t * _tileSize;
+          final to = math.min(g.length, from + _tileSize);
+          final cols = await _referencedAndFiltered(g, from, to, spec);
+          final tile = [for (final c in cols) Float32List.fromList(c)];
+          final stable =
+              _indexer.complete || to + spec.padSamples(g.rate) <= g.length;
+          if (stable && !_closed) {
+            _tiles[key] = tile;
+            _tileBytes += tile.fold(0, (s, c) => s + c.lengthInBytes);
+            while (_tileBytes > options.filteredCacheBytes &&
+                _tiles.length > 1) {
+              final oldest = _tiles.keys.first;
+              _tileBytes -= _tiles
+                  .remove(oldest)!
+                  .fold(0, (s, c) => s + c.lengthInBytes);
+            }
+          }
+          return tile;
+        }().whenComplete(() {
+          // A block body, as in [chunk]: returning the removed future would
+          // make this one wait for itself.
+          _tilesPending.remove(key);
+        });
+  }
+
+  /// In background work, every few milliseconds: let requests that came in
+  /// (as isolate or worker messages) start, and wait until they are done.
+  /// Otherwise each request waits for a whole block of the background work,
+  /// and a viewer's requests pile up behind it.
+  Future<void> _giveWay() async {
+    if (_sinceGiveWay.elapsedMilliseconds < 8) return;
+    await Future<void>.delayed(Duration.zero);
+    while (_requests > 0 && !_closed) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    _sinceGiveWay.reset();
+  }
+
+  /// Compute [tiles] of [g] that are not cached yet, one at a time and only
+  /// while no request is waiting.
+  Future<void> _prefetch(_Group g, HsDerivedSpec spec, List<int> tiles) async {
+    for (final t in tiles) {
+      await Future<void>.delayed(Duration.zero);
+      if (_closed || _requests > 0) return;
+      if (t < 0 || t * _tileSize >= g.length) continue;
+      if (_tiles.containsKey('${g.key}|${spec.key}|$t')) continue;
+      await _tile(g, spec, t);
+    }
   }
 
   // -- derived summaries ----------------------------------------------------
@@ -510,7 +654,8 @@ class LocalHsdFile implements HsdFile {
   }
 
   Future<void> _build(_DerivedBuild b) async {
-    const block = 1 << 16;
+    // Small blocks, so requests (served between blocks) do not wait long.
+    const block = _tileSize;
     final total = b.group.length;
     for (var from = 0; from < total; from += block) {
       if (b.cancelled || _closed) return;
@@ -520,7 +665,7 @@ class LocalHsdFile implements HsdFile {
       if (!_derivedController.isClosed) {
         _derivedController.add(HsDerivedProgress(b.key, to / total, false));
       }
-      await Future<void>.delayed(Duration.zero);
+      await _giveWay();
     }
     if (b.cancelled || _closed) return;
     b.pyramid.finish();
@@ -534,6 +679,25 @@ class LocalHsdFile implements HsdFile {
 
   @override
   Future<HsSignalWindow> read(HsReadRequest r) async {
+    _requests++;
+    try {
+      return await _read(r);
+    } finally {
+      _requests--;
+    }
+  }
+
+  @override
+  Future<HsEnvelope> envelope(HsEnvelopeRequest r) async {
+    _requests++;
+    try {
+      return await _envelope(r);
+    } finally {
+      _requests--;
+    }
+  }
+
+  Future<HsSignalWindow> _read(HsReadRequest r) async {
     final g = _group(r.channels);
     // Samples whose time is within [t0, t1), allowing for rounding.
     final from = ((r.t0 - g.t0) * g.rate - 1e-6).ceil().clamp(0, g.length);
@@ -544,8 +708,7 @@ class LocalHsdFile implements HsdFile {
     ]);
   }
 
-  @override
-  Future<HsEnvelope> envelope(HsEnvelopeRequest r) async {
+  Future<HsEnvelope> _envelope(HsEnvelopeRequest r) async {
     final g = _group(r.channels);
     final spec = r.derived;
     final bins = math.max(1, r.bins);

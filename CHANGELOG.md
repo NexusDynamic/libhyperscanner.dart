@@ -1,5 +1,17 @@
 # libhyperscanner changelog
 
+## 0.4.1
+
+* Filtered `read` and `envelope` requests keep their filtered data in tiles
+  of 16384 samples (`HsdFileOptions.filteredCacheBytes`, 64 MB, 32 MB on
+  the web) and filter the neighbouring tiles in the background, so a view
+  that scrolls is not filtered again: about 25 ms to 8 ms per step for a
+  filtered 10 s window of 38 channels.
+* Building a filtered summary gives way to requests every few
+  milliseconds, instead of making them wait for a whole block (seconds for
+  a viewer that asks for several things at once). It also decodes each
+  chunk once for all ports of a group instead of once per port.
+
 ## 0.4.0
 
 * `HsdFile` on the web can index and read in a web worker (this frees up the
