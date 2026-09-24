@@ -1,0 +1,95 @@
+# Checks and tests on every push and merge request: formatting, analysis,
+# the VM tests (with the native serial shim and virtual serial ports) and
+# the browser tests (dart2js and dart2wasm). A tag vX.Y.Z (optionally with
+# a pre-release suffix such as v1.2.0-rc.1) must match the pubspec version
+# and publishes a GitLab release with its CHANGELOG section; apps depend on
+# the tag (see README.md).
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+stages:
+  - test
+  - release
+
+variables:
+  DART_IMAGE: dart:stable
+  PUB_CACHE: $CI_PROJECT_DIR/.pub-cache
+
+.release_tag: &release_tag
+  if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+
+.dart:
+  image: $DART_IMAGE
+  cache:
+    key:
+      files: [pubspec.yaml]
+    paths: [.pub-cache/]
+  before_script:
+    - apt-get update -qq
+    - dart --version
+    - dart pub get
+
+# The hyperscanner_lib submodule (another project) holds the C++ library's
+# test recordings. Tests that need it skip themselves when it cannot be
+# fetched, e.g. if this project's job token is not allowed to read it.
+.submodule: &submodule
+  - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/".insteadOf "${CI_SERVER_URL}/"
+  - git submodule update --init --depth 1 || echo "hyperscanner_lib not available; its fixture tests will be skipped"
+
+check:
+  extends: .dart
+  stage: test
+  script:
+    - |
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        pub_version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
+        if [ "${CI_COMMIT_TAG#v}" != "$pub_version" ]; then
+          echo "Tag $CI_COMMIT_TAG does not match pubspec.yaml version $pub_version"
+          exit 1
+        fi
+      fi
+    - dart format --output=none --set-exit-if-changed lib test tool hook
+    - dart analyze --fatal-infos
+
+test:vm:
+  extends: .dart
+  stage: test
+  script:
+    # A C compiler for the build hook's serial shim; socat for the virtual
+    # serial port tests.
+    - apt-get install -y -qq --no-install-recommends clang socat >/dev/null
+    - *submodule
+    - dart test --reporter expanded
+
+test:web:
+  extends: .dart
+  stage: test
+  script:
+    - apt-get install -y -qq --no-install-recommends chromium >/dev/null
+    # dart_test.yaml runs `chromium`; as root in a container it needs
+    # --no-sandbox, and /dev/shm is small.
+    - printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage "$@"\n' > /usr/local/bin/chromium
+    - chmod +x /usr/local/bin/chromium
+    - dart test -p chrome --reporter expanded
+    - dart test -p chrome -c dart2wasm --reporter expanded
+
+release:
+  stage: release
+  image: registry.gitlab.com/gitlab-org/cli:latest
+  rules: [*release_tag]
+  needs: [check, test:vm, test:web]
+  script:
+    # The CHANGELOG section of this version, up to the next heading.
+    - version=${CI_COMMIT_TAG#v}
+    - awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > release-notes.md
+    - test -s release-notes.md || echo "libhyperscanner $CI_COMMIT_TAG" > release-notes.md
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: libhyperscanner $CI_COMMIT_TAG
+    description: release-notes.md

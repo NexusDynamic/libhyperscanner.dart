@@ -1,5 +1,15 @@
 # libhyperscanner changelog
 
+## 0.4.0
+
+* `HsdFile` on the web can index and read in a web worker (this frees up the
+  main UI thread).
+* Indexing now yields on every `HsdFileOptions.indexSlice` (12 ms on
+  the web, 50 ms elsewhere) and reads one block ahead.
+* `HsdIndex.remaining`: estimated time until indexing completes.
+* `HsdIndex.events` and `gaps` snapshots no longer copy the lists.
+* Added CI/CD pipeline
+
 ## 0.3.0
 
 * `HsDerivedSpec.referenceOf`: re-reference to one channel or to the mean

@@ -91,7 +91,8 @@ instead:
 
 ```dart
 // Native: indexes in a background isolate. On the web, pass
-// HsByteSourceSpec.blob(file) for a picked File; it is read in slices.
+// HsByteSourceSpec.blob(file) for a picked File; it is read in slices, in a
+// web worker if HsdFile.webWorkerUrl is set (see below).
 final file = await HsdFile.openInBackground(HsByteSourceSpec.path(path));
 file.onIndex.listen((index) => print('${(index.progress * 100).round()}%'));
 
@@ -122,6 +123,26 @@ the chunks it covers, which stay in a bounded cache
 zoomed-out views a filtered pyramid is built in the background
 (`onDerivedProgress`), and `HsEnvelope.approximate` is set until it is
 ready.
+
+Browsers have no isolates, so on the web indexing and requests run on the
+UI thread unless a web worker does them. Build one from
+`package:libhyperscanner/hsd_worker.dart` (as in `tool/hsd_worker.dart`),
+serve it with the app and tell `HsdFile` where it is:
+
+```sh
+dart compile js -O4 tool/hsd_worker.dart -o web/hsd_worker.js
+```
+
+```dart
+HsdFile.webWorkerUrl = 'hsd_worker.js'; // relative to the page
+```
+
+`openInBackground` then sends the picked `File` to the worker (the file is
+not copied) and returns a proxy. If the script cannot be loaded, the file
+is opened on the calling thread instead. `tool/bench_hsd_file_web.dart`
+measures both in a browser.
+
+`HsdIndex.remaining` estimates the time left while indexing.
 
 Timing follows the Python viewer: samples of a regular port are placed on
 their own unwrapped 8-bit counter, and lost samples are filled by linear

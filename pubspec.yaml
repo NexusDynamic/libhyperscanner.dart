@@ -4,7 +4,7 @@ description: >-
   device: device protocol, sample decoding, HSD file reading/writing, and
   serial transports for desktop (FFI), web (WebSerial) and app-provided
   transports (e.g. Android USB).
-version: 0.3.0
+version: 0.4.0
 repository: https://github.com/zeyus/libhyperscanner
 
 environment:

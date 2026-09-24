@@ -173,6 +173,15 @@ class HsdIndex {
   /// Fraction of the file indexed, 0-1.
   double get progress => fileLength == 0 ? 1 : indexedBytes / fileLength;
 
+  /// Estimated time until indexing completes, from the average rate so
+  /// far; zero once complete, null until there is enough to go by.
+  Duration? get remaining {
+    if (complete) return Duration.zero;
+    final p = progress;
+    if (p < 0.01 || elapsed < const Duration(seconds: 1)) return null;
+    return elapsed * ((1 - p) / p);
+  }
+
   /// Time from the start of the recording to the end of the last sample.
   double get duration {
     var d = 0.0;

@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import '../dsp/sos.dart';
 import 'byte_source.dart';
 import 'hsd_file_worker_stub.dart'
+    // First: dart2wasm also reports dart:isolate.
+    if (dart.library.js_interop) 'hsd_file_worker_web.dart'
     if (dart.library.isolate) 'hsd_file_worker_io.dart'
     as worker;
 import 'hsd_index.dart';
@@ -26,11 +28,30 @@ class HsdFileOptions {
   /// Finished derived summaries (filtered views) to keep.
   final int derivedCacheCount;
 
+  /// How long indexing runs before giving other work on its thread a turn.
+  /// Short where indexing shares the UI thread (the web without a worker).
+  final Duration indexSlice;
+
   const HsdFileOptions({
     this.chunkBytes = _isWeb ? 256 * 1024 : 1024 * 1024,
     this.cacheBytes = _isWeb ? 256 << 20 : 512 << 20,
     this.derivedCacheCount = 4,
+    this.indexSlice = _isWeb
+        ? const Duration(milliseconds: 12)
+        : const Duration(milliseconds: 50),
   });
+
+  HsdFileOptions copyWith({
+    int? chunkBytes,
+    int? cacheBytes,
+    int? derivedCacheCount,
+    Duration? indexSlice,
+  }) => HsdFileOptions(
+    chunkBytes: chunkBytes ?? this.chunkBytes,
+    cacheBytes: cacheBytes ?? this.cacheBytes,
+    derivedCacheCount: derivedCacheCount ?? this.derivedCacheCount,
+    indexSlice: indexSlice ?? this.indexSlice,
+  );
 }
 
 /// Random access to a large .hsd recording without loading it into memory.
@@ -59,14 +80,28 @@ abstract interface class HsdFile {
     HsdFileOptions options = const HsdFileOptions(),
   }) => LocalHsdFile.open(source, options: options);
 
-  /// Open the source described by [spec] in a background isolate where
-  /// available (native platforms), so indexing and decoding do not block
-  /// the caller's isolate. On the web, and for blobs, this is the same as
-  /// [open].
+  /// URL of a web worker script built from
+  /// `package:libhyperscanner/hsd_worker.dart`, which [openInBackground]
+  /// uses for blobs on the web. Without it (or if it fails to load) blobs
+  /// are indexed on the calling thread.
+  static String? webWorkerUrl;
+
+  /// Open the source described by [spec] in the background where
+  /// available, so indexing and decoding do not block the caller: a
+  /// background isolate on native platforms, a web worker for blobs on the
+  /// web (see [webWorkerUrl]). Otherwise this is the same as [open].
   static Future<HsdFile> openInBackground(
     HsByteSourceSpec spec, {
     HsdFileOptions options = const HsdFileOptions(),
-  }) {
+  }) async {
+    final url = webWorkerUrl;
+    if (spec is HsBlobSourceSpec && url != null && worker.webWorkersSupported) {
+      try {
+        return await worker.openInWebWorker(spec, options, url);
+      } on worker.WorkerUnavailable {
+        // Fall through to in-process.
+      }
+    }
     if (spec is HsBlobSourceSpec || !worker.isolatesSupported) {
       return open(spec.open(), options: options);
     }
@@ -159,7 +194,11 @@ class LocalHsdFile implements HsdFile {
 
   Future<void> _run() async {
     try {
-      await _indexer.run(onChunk: _onChunk, cancelled: () => _closed);
+      await _indexer.run(
+        onChunk: _onChunk,
+        cancelled: () => _closed,
+        yieldEvery: options.indexSlice,
+      );
       if (_closed) return;
       _index = _indexer.snapshot();
       _indexController.add(_index);

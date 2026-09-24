@@ -8,6 +8,7 @@ import '../protocol/stream_parser.dart';
 import 'byte_source.dart';
 import 'hsd_index.dart';
 import 'hsd_pyramid.dart';
+import 'list_prefix.dart';
 
 const int _nl = 0x0A;
 const int _charC = 0x43;
@@ -254,19 +255,21 @@ class HsdIndexer implements HsSampleSink {
       refRate: refRate,
       ports: ports,
       irregular: irregular,
-      events: List.unmodifiable(events),
-      gaps: List.unmodifiable(gaps),
+      events: ListPrefix(events, events.length),
+      gaps: ListPrefix(gaps, gaps.length),
       corruptSampleCount: _parser.corruptSampleCount,
       elapsed: _clock.elapsed,
     );
   }
 
   /// Index the whole file. [onChunk] is called after each chunk; indexing
-  /// stops early when [cancelled] returns true. Between chunks the event
-  /// loop gets a turn, so requests on a partial index can be served.
+  /// stops early when [cancelled] returns true. After every [yieldEvery] of
+  /// work the event loop gets a turn, so requests on a partial index can be
+  /// served (and, on the web's main thread, frames drawn).
   Future<void> run({
     void Function()? onChunk,
     bool Function()? cancelled,
+    Duration yieldEvery = const Duration(milliseconds: 50),
   }) async {
     _clock.start();
     final length = source.length;
@@ -282,11 +285,22 @@ class HsdIndexer implements HsSampleSink {
     var pos = headerEnd;
     Uint8List carry = Uint8List(0);
     var carryOffset = headerEnd;
-    while (pos < length) {
-      if (cancelled?.call() ?? false) return;
-      final block = await source.read(pos, chunkBytes);
+    final sinceYield = Stopwatch()..start();
+    // Read one block ahead, so reading overlaps parsing where reads are
+    // asynchronous (a web Blob).
+    Future<Uint8List>? next = pos < length
+        ? source.read(pos, chunkBytes)
+        : null;
+    while (next != null) {
+      if (cancelled?.call() ?? false) {
+        next.ignore();
+        return;
+      }
+      final block = await next;
+      next = null;
       if (block.isEmpty) break;
       pos += block.length;
+      if (pos < length) next = source.read(pos, chunkBytes);
       final buf = carry.isEmpty
           ? block
           : (Uint8List(carry.length + block.length)
@@ -319,8 +333,12 @@ class HsdIndexer implements HsSampleSink {
       carryOffset += cut;
       _indexedBytes = carryOffset;
       onChunk?.call();
-      // Let other work (e.g. isolate messages) run between chunks.
-      await Future<void>.delayed(Duration.zero);
+      if (sinceYield.elapsed >= yieldEvery) {
+        // Let other work (e.g. isolate messages) run. Not after every
+        // chunk: on the web a yield can cost a whole frame.
+        await Future<void>.delayed(Duration.zero);
+        sinceYield.reset();
+      }
     }
     if (_current == null) {
       // Header only.

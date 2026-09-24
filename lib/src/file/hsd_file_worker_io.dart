@@ -6,6 +6,17 @@ import 'hsd_file.dart';
 import 'hsd_index.dart';
 import 'hsd_requests.dart';
 
+const bool webWorkersSupported = false;
+
+Future<HsdFile> openInWebWorker(
+  HsBlobSourceSpec spec,
+  HsdFileOptions options,
+  String url,
+) => throw UnsupportedError('Web workers are only supported on the web');
+
+/// Never thrown off the web.
+class WorkerUnavailable implements Exception {}
+
 const bool isolatesSupported = true;
 
 /// Open an [HsdFile] in a new isolate and return a proxy for it.
