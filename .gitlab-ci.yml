@@ -72,7 +72,9 @@ test:web:
   extends: .dart
   stage: test
   script:
-    - apt-get install -y -qq --no-install-recommends chromium >/dev/null
+    # dart test runs the build hook for the host even for browser tests, so
+    # the serial shim needs a C compiler here too.
+    - apt-get install -y -qq --no-install-recommends chromium clang >/dev/null
     # dart_test.yaml runs `chromium`; as root in a container it needs
     # --no-sandbox, and /dev/shm is small.
     - printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage "$@"\n' > /usr/local/bin/chromium
