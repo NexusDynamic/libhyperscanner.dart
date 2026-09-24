@@ -33,7 +33,8 @@ variables:
   before_script:
     - apt-get update -qq
     - dart --version
-    - flutter pub get
+    # Not example/: it is a Flutter app, and this image has only Dart.
+    - dart pub get --no-example
 
 # The hyperscanner_lib submodule (another project) holds the C++ library's
 # test recordings. Tests that need it skip themselves when it cannot be
