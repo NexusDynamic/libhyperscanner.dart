@@ -33,7 +33,7 @@ variables:
   before_script:
     - apt-get update -qq
     - dart --version
-    - dart pub get
+    - flutter pub get
 
 # The hyperscanner_lib submodule (another project) holds the C++ library's
 # test recordings. Tests that need it skip themselves when it cannot be
