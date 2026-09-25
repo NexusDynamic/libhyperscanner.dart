@@ -19,7 +19,6 @@ stages:
 
 variables:
   DART_IMAGE: dart:stable
-  LIBLSL_TAG: liblsl-v1.0.0
   PUB_CACHE: $CI_PROJECT_DIR/.pub-cache
 
 .release_tag: &release_tag
@@ -32,18 +31,6 @@ variables:
       files: [pubspec.yaml]
     paths: [.pub-cache/]
   before_script:
-    # check out the liblsl.dart repo at the tag liblsl-v1.0.0
-    # but if the directory exists, make sure it is on the correct tag
-    - |
-      if [ ! -d "../liblsl.dart" ]; then
-        git clone --depth 1 --recurse-submodules --branch $LIBLSL_TAG https://github.com/NexusDynamic/liblsl.dart.git ../liblsl.dart
-      else
-        cd ../liblsl.dart
-        git fetch --tags --depth 1 origin $LIBLSL_TAG
-        git checkout $LIBLSL_TAG
-        git submodule update --init --recursive
-        cd $CI_PROJECT_DIR
-      fi
     - apt-get update -qq
     - dart --version
     # Not example/: it is a Flutter app, and this image has only Dart.

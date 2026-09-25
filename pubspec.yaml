@@ -15,8 +15,7 @@ dependencies:
   logging: ^1.3.0
   meta: ^1.16.0
   # Serial ports (native shim, WebSerial), from the liblsl.dart workspace.
-  serial_transport:
-    path: ../liblsl.dart/packages/serial_transport
+  serial_transport: ^0.1.0
   # The format-agnostic engine (pyramids, filters, byte sources, the chunked
   # reader behind HsdFile), from the liblsl.dart workspace.
   signal_core: ^0.1.0

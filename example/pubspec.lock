@@ -245,9 +245,10 @@ packages:
   serial_transport:
     dependency: transitive
     description:
-      path: "../../liblsl.dart/packages/serial_transport"
-      relative: true
-    source: path
+      name: serial_transport
+      sha256: f556c81d3fcb1ee136b7578933212b1c9a50aab09d7a301e7c9d6a6bbe48a506
+      url: "https://pub.dev"
+    source: hosted
     version: "0.1.0"
   signal_core:
     dependency: transitive
