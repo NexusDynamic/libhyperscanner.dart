@@ -34,7 +34,7 @@ final provider = SerialPortProvider.platform();
 
 // Desktop: the first port whose USB product string is "hyperscanner".
 // Web: shows the browser's port chooser (call this from a click handler).
-final port = await provider.requestPort();
+final port = await provider.requestPort(where: isHyperscannerPort);
 
 final session = await HyperscannerSession.connect(await provider.open(port!));
 print(session.config.enabledPorts.map((p) => '${p.portIdx}: ${p.dataType}'));
@@ -164,15 +164,21 @@ lib/src/protocol/   pure Dart port of hyperscanner_lib
   stream_parser.dart  framing (read_sample), decoding (parse_sample_raw),
                       corrupt counting and recording (hs_read_sample)
   hsd.dart          HsdReader / HsdWriter
-lib/src/file/       large files: HsdFile, indexing, summary pyramids, byte
-                    sources (path, Blob, bytes), background isolate
-lib/src/dsp/        SOS filters (SciPy-compatible), average reference
+lib/src/file/       .hsd files: HsdFile, indexing, background isolate and
+                    web worker; views come from signal_core's engine
+lib/src/compat.dart old Hs* names of the types that moved to signal_core
 lib/src/session.dart  device handshake, start/stop, commands, recording
-lib/src/transport/  SerialTransport + providers: native (FFI) and web (WebSerial)
-src/hs_serial.c     native serial I/O and port listing (termios / Win32)
-hook/build.dart     builds hs_serial.c for Linux, macOS and Windows
+lib/src/serial.dart serial ports (package serial_transport: native and
+                    WebSerial), isHyperscanner from the USB product string
 tool/parity/        dev-only: builds the C++ library and compares with Dart
 ```
+
+The format-agnostic parts (summary pyramids, the chunked reader behind
+`HsdFile`, SOS filters, re-referencing, channel quality and byte sources)
+live in `signal_core`, in the
+[liblsl.dart](https://github.com/NexusDynamic/liblsl.dart) workspace, so
+other formats (e.g. XDF) share them. They are re-exported here, also under
+their old `Hs` names.
 
 The main difference from the C++ library is that the parser is push-based. The
 C++ pulls bytes with blocking reads, which WebSerial and Android USB APIs
@@ -213,7 +219,6 @@ drop more `.hsd` files into `test/fixtures/`.
 dart test                            # VM, including native serial over socat ptys
 dart test -p chrome                  # web (dart2js)
 dart test -p chrome -c dart2wasm     # web (wasm)
-dart run ffigen --config ffigen.yaml # after changing src/hs_serial.h
 ```
 
 The pty tests need `socat` and are skipped without it.

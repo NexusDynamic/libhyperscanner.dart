@@ -10,7 +10,7 @@ import 'protocol/events.dart';
 import 'protocol/hsd.dart';
 import 'protocol/sample.dart';
 import 'protocol/stream_parser.dart';
-import 'transport/transport.dart';
+import 'package:serial_transport/serial_transport.dart';
 
 final _log = Logger('libhyperscanner.session');
 

@@ -3,7 +3,6 @@ library;
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:libhyperscanner/libhyperscanner.dart';
 import 'package:test/test.dart';
@@ -45,57 +44,12 @@ class PtyPair {
 void main() {
   final provider = SerialPortProvider.platform();
 
-  test('the platform provider is native', () {
-    expect(provider.isSupported, isTrue);
-    expect(provider.requiresUserSelection, isFalse);
-  });
-
-  test('listPorts does not throw', () async {
-    final ports = await provider.listPorts();
-    for (final p in ports) {
-      expect(p.id, isNotEmpty);
-      expect(p.isHyperscanner, isNotNull);
-    }
-  });
-
-  test('opening a missing port fails with a SerialException', () async {
-    await expectLater(
-      provider.open(const SerialPortInfo(id: '/dev/does-not-exist')),
-      throwsA(isA<SerialException>()),
-    );
-  });
-
   group(
     'over a pty pair',
     () {
       late PtyPair pty;
       setUp(() async => pty = await PtyPair.create());
       tearDown(() => pty.dispose());
-
-      test('bytes pass both ways', () async {
-        final a = await provider.open(SerialPortInfo(id: pty.a));
-        final b = await provider.open(SerialPortInfo(id: pty.b));
-        addTearDown(a.close);
-        addTearDown(b.close);
-
-        final fromA = <int>[];
-        final fromB = <int>[];
-        b.input.listen(fromA.addAll);
-        a.input.listen(fromB.addAll);
-
-        final big = Uint8List.fromList(List.generate(20000, (i) => i % 251));
-        await a.write(big);
-        await b.write('pong'.codeUnits);
-        for (
-          var i = 0;
-          i < 100 && (fromA.length < big.length || fromB.length < 4);
-          i++
-        ) {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
-        expect(fromA, big);
-        expect(String.fromCharCodes(fromB), 'pong');
-      });
 
       test('a session works end to end', () async {
         // The fake device sits on the far end of the pty.
@@ -127,17 +81,6 @@ void main() {
         expect(eeg.unscaled.sublist(4 * 99), [99, -99, 99, 99]);
         await session.close();
         expect(device.received, containsAllInOrder(['AS1', 'AS0']));
-      });
-
-      test('a disconnect is reported', () async {
-        final a = await provider.open(SerialPortInfo(id: pty.a));
-        final done = Completer<void>();
-        final errors = <Object>[];
-        a.input.listen((_) {}, onError: errors.add, onDone: done.complete);
-        pty.dispose(); // unplug
-        await done.future.timeout(const Duration(seconds: 3));
-        expect(errors.single, isA<SerialException>());
-        await a.close();
       });
     },
     skip: _hasSocat ? false : 'socat not available',

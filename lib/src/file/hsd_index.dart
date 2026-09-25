@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:signal_core/signal_core.dart';
+
 import '../protocol/config.dart';
 import '../protocol/config_defs.dart';
 import '../protocol/events.dart';
@@ -14,24 +16,28 @@ import '../protocol/events.dart';
 /// Irregular ports (e.g. events, rate 0) are timed by the reference sample
 /// index instead, and all their samples are kept in
 /// [HsdIndex.irregular].
-class HsdPortIndex {
+class HsdPortIndex implements StreamTiming {
   final int portIdx;
 
   /// Channels per sample. Samples with a different channel count (after a
   /// mid-file configuration change) are skipped, see [layoutSkipped].
+  @override
   final int channelCount;
 
   /// Samples per second, or 0 for irregular ports.
+  @override
   final int samplingRate;
 
   /// Reference sample index of the first sample.
   final int firstSampleRefIdx;
 
   /// Time of the first sample in seconds, from the reference port's rate.
+  @override
   final double t0;
 
   /// Number of samples: ordinals including interpolated ones for regular
   /// ports, received samples for irregular ports.
+  @override
   int length;
 
   /// Samples filled in by interpolation.
@@ -51,6 +57,7 @@ class HsdPortIndex {
     this.layoutSkipped = 0,
   });
 
+  @override
   bool get regular => samplingRate > 0;
 
   /// Time just after the last sample (regular ports).

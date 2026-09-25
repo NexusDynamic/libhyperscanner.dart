@@ -1,15 +1,15 @@
 import 'dart:async';
 import 'dart:isolate';
 
-import 'byte_source.dart';
+import 'package:signal_core/signal_core.dart';
+
 import 'hsd_file.dart';
 import 'hsd_index.dart';
-import 'hsd_requests.dart';
 
 const bool webWorkersSupported = false;
 
 Future<HsdFile> openInWebWorker(
-  HsBlobSourceSpec spec,
+  BlobSourceSpec spec,
   HsdFileOptions options,
   String url,
 ) => throw UnsupportedError('Web workers are only supported on the web');
@@ -21,7 +21,7 @@ const bool isolatesSupported = true;
 
 /// Open an [HsdFile] in a new isolate and return a proxy for it.
 Future<HsdFile> openInIsolate(
-  HsByteSourceSpec spec,
+  ByteSourceSpec spec,
   HsdFileOptions options,
 ) async {
   final fromWorker = ReceivePort();
@@ -53,7 +53,7 @@ const _tRead = 11;
 const _tClose = 12;
 
 Future<void> _workerMain(
-  (SendPort, HsByteSourceSpec, HsdFileOptions) args,
+  (SendPort, ByteSourceSpec, HsdFileOptions) args,
 ) async {
   final (toMain, spec, options) = args;
   final inbox = ReceivePort();
@@ -75,14 +75,14 @@ Future<void> _workerMain(
     switch (tag) {
       case _tEnvelope:
         file
-            .envelope(request as HsEnvelopeRequest)
+            .envelope(request as EnvelopeRequest)
             .then(
               (r) => toMain.send((_tResult, id, r)),
               onError: (Object e) => toMain.send((_tError, id, e.toString())),
             );
       case _tRead:
         file
-            .read(request as HsReadRequest)
+            .read(request as ReadRequest)
             .then(
               (r) => toMain.send((_tResult, id, r)),
               onError: (Object e) => toMain.send((_tError, id, e.toString())),
@@ -103,7 +103,7 @@ class _HsdFileProxy implements HsdFile {
   final _ready = Completer<void>();
   final _indexed = Completer<HsdIndex>();
   final _indexController = StreamController<HsdIndex>.broadcast();
-  final _derivedController = StreamController<HsDerivedProgress>.broadcast();
+  final _derivedController = StreamController<DerivedProgress>.broadcast();
   final Map<int, Completer<Object?>> _calls = {};
   int _nextId = 0;
   late HsdIndex _index;
@@ -131,7 +131,7 @@ class _HsdFileProxy implements HsdFile {
         _ready.completeError(StateError(error));
       case (_tIndex, HsdIndex index):
         _setIndex(index);
-      case (_tDerived, HsDerivedProgress p):
+      case (_tDerived, DerivedProgress p):
         _derivedController.add(p);
       case (_tResult, int id, Object? result):
         _calls.remove(id)?.complete(result);
@@ -174,15 +174,15 @@ class _HsdFileProxy implements HsdFile {
   Future<HsdIndex> get indexed => _indexed.future;
 
   @override
-  Stream<HsDerivedProgress> get onDerivedProgress => _derivedController.stream;
+  Stream<DerivedProgress> get onDerivedProgress => _derivedController.stream;
 
   @override
-  Future<HsEnvelope> envelope(HsEnvelopeRequest request) async =>
-      (await _call(_tEnvelope, request))! as HsEnvelope;
+  Future<Envelope> envelope(EnvelopeRequest request) async =>
+      (await _call(_tEnvelope, request))! as Envelope;
 
   @override
-  Future<HsSignalWindow> read(HsReadRequest request) async =>
-      (await _call(_tRead, request))! as HsSignalWindow;
+  Future<SignalWindow> read(ReadRequest request) async =>
+      (await _call(_tRead, request))! as SignalWindow;
 
   @override
   Future<void> close() async {
