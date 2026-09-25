@@ -1,5 +1,9 @@
 # libhyperscanner changelog
 
+## 0.6.0
+
+- Use `serial_transport` from pub.dev
+
 ## 0.5.0
 
 * The format-agnostic parts moved to `signal_core` (liblsl.dart workspace):
