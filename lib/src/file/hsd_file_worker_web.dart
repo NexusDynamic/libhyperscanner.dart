@@ -2,19 +2,19 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
+import 'package:signal_core/signal_core.dart';
+
 import 'package:web/web.dart' as web;
 
-import 'byte_source.dart';
 import 'hsd_file.dart';
 import 'hsd_index.dart';
-import 'hsd_requests.dart';
 import 'hsd_wire.dart';
 import 'hsd_worker_protocol.dart';
 import 'wire_js.dart';
 
 const bool isolatesSupported = false;
 
-Future<HsdFile> openInIsolate(HsByteSourceSpec spec, HsdFileOptions options) =>
+Future<HsdFile> openInIsolate(ByteSourceSpec spec, HsdFileOptions options) =>
     throw UnsupportedError('Isolates are not supported on the web');
 
 const bool webWorkersSupported = true;
@@ -31,7 +31,7 @@ class WorkerUnavailable implements Exception {
 /// Open the blob of [spec] in a web worker running [url] (a script built
 /// from `package:libhyperscanner/hsd_worker.dart`).
 Future<HsdFile> openInWebWorker(
-  HsBlobSourceSpec spec,
+  BlobSourceSpec spec,
   HsdFileOptions options,
   String url,
 ) async {
@@ -63,7 +63,7 @@ class _HsdFileWorkerProxy implements HsdFile {
   final _ready = Completer<void>();
   final _indexed = Completer<HsdIndex>();
   final _indexController = StreamController<HsdIndex>.broadcast();
-  final _derivedController = StreamController<HsDerivedProgress>.broadcast();
+  final _derivedController = StreamController<DerivedProgress>.broadcast();
   final Map<int, (Completer<Object?>, Object? Function(Object?))> _calls = {};
   int _nextId = 0;
   late HsdIndex _index;
@@ -160,17 +160,17 @@ class _HsdFileWorkerProxy implements HsdFile {
   Future<HsdIndex> get indexed => _indexed.future;
 
   @override
-  Stream<HsDerivedProgress> get onDerivedProgress => _derivedController.stream;
+  Stream<DerivedProgress> get onDerivedProgress => _derivedController.stream;
 
   @override
-  Future<HsEnvelope> envelope(HsEnvelopeRequest request) => _call(
+  Future<Envelope> envelope(EnvelopeRequest request) => _call(
     wEnvelope,
     encodeEnvelopeRequest(request),
     (b) => decodeEnvelope(_map(b)),
   );
 
   @override
-  Future<HsSignalWindow> read(HsReadRequest request) => _call(
+  Future<SignalWindow> read(ReadRequest request) => _call(
     wRead,
     encodeReadRequest(request),
     (b) => decodeSignalWindow(_map(b)),

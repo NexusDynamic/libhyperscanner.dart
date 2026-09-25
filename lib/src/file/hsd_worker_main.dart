@@ -2,9 +2,10 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
+import 'package:signal_core/signal_core.dart';
+
 import 'package:web/web.dart' as web;
 
-import 'byte_source.dart';
 import 'hsd_file.dart';
 import 'hsd_wire.dart';
 import 'hsd_worker_protocol.dart';
@@ -30,7 +31,7 @@ void runHsdWorker() {
     final LocalHsdFile f;
     try {
       f = await LocalHsdFile.open(
-        HsByteSource.blob(blob, name: name),
+        ByteSource.blob(blob, name: name),
         options: options,
       );
     } catch (e) {

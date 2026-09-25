@@ -1,5 +1,15 @@
 # libhyperscanner changelog
 
+## 0.5.0
+
+* The format-agnostic parts moved to `signal_core` (liblsl.dart workspace):
+  summary pyramids, envelope and read requests, SOS filters, the live
+  processor, channel quality, byte sources, and the chunk cache, filtered
+  tiles and derived summaries behind `HsdFile` (`ChunkedSignalEngine`).
+  They are re-exported, and the old names (`HsEnvelope`, `HsdPyramid`,
+  `HsByteSource`, ...) remain as typedefs. `HsChannelRef` is `ChannelRef`,
+  whose `port` is now `stream` (`port` remains as an extension).
+
 ## 0.4.1
 
 * Filtered `read` and `envelope` requests keep their filtered data in tiles

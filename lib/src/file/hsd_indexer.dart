@@ -1,14 +1,13 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:signal_core/signal_core.dart';
+
 import '../protocol/config.dart';
 import '../protocol/config_defs.dart';
 import '../protocol/events.dart';
 import '../protocol/stream_parser.dart';
-import 'byte_source.dart';
 import 'hsd_index.dart';
-import 'hsd_pyramid.dart';
-import 'list_prefix.dart';
 
 const int _nl = 0x0A;
 const int _charC = 0x43;
@@ -62,7 +61,7 @@ void _interpolate(
 
 /// State of a regular port at the start of a chunk, enough to decode the
 /// chunk on its own.
-class HsdPortChunkState {
+class HsdPortChunkState implements StreamChunkSpan {
   /// Ordinal of the last sample before the chunk.
   final int ordinal;
 
@@ -73,18 +72,22 @@ class HsdPortChunkState {
   final Float64List lastRow;
 
   /// Ordinals in the chunk (including interpolated ones).
+  @override
   int length = 0;
 
   HsdPortChunkState(this.ordinal, this.lastSampleIdx, this.lastRow);
 
+  @override
   int get firstOrdinal => ordinal + 1;
 }
 
 /// A byte range of the file that starts and ends on a line boundary, with
 /// the parser state at its start.
-class HsdChunk {
+class HsdChunk implements SignalChunk {
   final int index;
+  @override
   final int offset;
+  @override
   final int length;
 
   /// Reference sample index at the start.
@@ -101,6 +104,10 @@ class HsdChunk {
   /// of the chunk.
   final List<HsdPortChunkState?> ports = List.filled(numExtensionPorts, null);
 
+  @override
+  HsdPortChunkState? span(int stream) =>
+      stream >= 0 && stream < ports.length ? ports[stream] : null;
+
   HsdChunk(
     this.index,
     this.offset,
@@ -111,38 +118,15 @@ class HsdChunk {
 }
 
 /// Decoded samples of one port within a chunk, per channel.
-class HsdPortColumns {
-  final int firstOrdinal;
-  final List<Float32List> channels;
+typedef HsdPortColumns = StreamColumns;
 
-  const HsdPortColumns(this.firstOrdinal, this.channels);
-
-  int get length => channels.isEmpty ? 0 : channels.first.length;
-}
-
-/// Decoded regular-port samples of one chunk.
-class HsdChunkData {
-  final int chunkIndex;
-  final List<HsdPortColumns?> ports;
-
-  HsdChunkData(this.chunkIndex, this.ports);
-
-  int get sizeInBytes {
-    var n = 0;
-    for (final p in ports) {
-      if (p == null) continue;
-      for (final c in p.channels) {
-        n += c.lengthInBytes;
-      }
-    }
-    return n + 64;
-  }
-}
+/// Decoded regular-port samples of one chunk, indexed by port.
+typedef HsdChunkData = ChunkData;
 
 class _PortState {
   final HsdPortIndex info;
   final _PortClock? clock;
-  final HsdPyramid? pyramid;
+  final SummaryPyramid? pyramid;
 
   // Irregular samples, grown by doubling.
   Float64List times = Float64List(0);
@@ -150,7 +134,7 @@ class _PortState {
 
   _PortState(this.info)
     : clock = info.regular ? _PortClock(info.channelCount) : null,
-      pyramid = info.regular ? HsdPyramid(info.channelCount) : null {
+      pyramid = info.regular ? SummaryPyramid(info.channelCount) : null {
     if (!info.regular) {
       times = Float64List(64);
       values = [for (var c = 0; c < info.channelCount; c++) Float32List(64)];
@@ -176,8 +160,8 @@ class _PortState {
 /// builds a summary pyramid per regular port.
 ///
 /// Afterwards any chunk can be decoded on its own with [decodeChunk].
-class HsdIndexer implements HsSampleSink {
-  final HsByteSource source;
+class HsdIndexer implements HsSampleSink, ChunkedSignalIndex {
+  final ByteSource source;
 
   /// Target chunk size in bytes.
   final int chunkBytes;
@@ -190,6 +174,7 @@ class HsdIndexer implements HsSampleSink {
   /// Mid-file configuration lines that affect decoding, in file order.
   final List<String> configLines = [];
 
+  @override
   final List<HsdChunk> chunks = [];
   final List<_PortState?> _ports = List.filled(numExtensionPorts, null);
   final List<HsEvent> events = [];
@@ -207,6 +192,7 @@ class HsdIndexer implements HsSampleSink {
 
   HsdIndexer(this.source, {this.chunkBytes = 1 << 20});
 
+  @override
   bool get complete => _complete;
 
   int get indexedBytes => _indexedBytes;
@@ -222,10 +208,14 @@ class HsdIndexer implements HsSampleSink {
   }
 
   /// Summary pyramid of a regular port, or null.
-  HsdPyramid? pyramid(int portIdx) => _ports[portIdx]?.pyramid;
+  @override
+  SummaryPyramid? pyramid(int portIdx) => _ports[portIdx]?.pyramid;
 
   /// Index info of a port, or null if it has no samples yet.
   HsdPortIndex? port(int portIdx) => _ports[portIdx]?.info;
+
+  @override
+  HsdPortIndex? stream(int stream) => port(stream);
 
   /// A snapshot of what is known so far. Lists are views of the indexer's
   /// state, so take a new snapshot to see later progress.
@@ -534,6 +524,7 @@ class HsdIndexer implements HsSampleSink {
 
   /// Decode the regular-port samples of [chunk] from its [bytes] (the
   /// chunk's byte range of the file).
+  @override
   HsdChunkData decodeChunk(HsdChunk chunk, Uint8List bytes) {
     final sink = _ChunkDecoder(chunk, this);
     final parser = HsStreamParser(config: configFor(chunk), sink: sink);

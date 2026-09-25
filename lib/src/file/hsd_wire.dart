@@ -8,14 +8,13 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:signal_core/signal_core.dart';
+
 import '../protocol/config.dart';
 import '../protocol/config_defs.dart';
 import '../protocol/events.dart';
 import 'hsd_file.dart';
 import 'hsd_index.dart';
-import 'hsd_pyramid.dart';
-import 'hsd_requests.dart';
-import 'list_prefix.dart';
 
 typedef WireMap = Map<String, Object?>;
 
@@ -270,7 +269,7 @@ class _GrowingSamples {
 
 // -- requests ---------------------------------------------------------------
 
-WireMap _encodeSpec(HsDerivedSpec s) => {
+WireMap _encodeSpec(DerivedSpec s) => {
   'highpass': s.highpass,
   'notch': s.notch,
   'averageReference': s.averageReference,
@@ -279,7 +278,7 @@ WireMap _encodeSpec(HsDerivedSpec s) => {
   'meanOf': s.meanOf,
 };
 
-HsDerivedSpec _decodeSpec(Map<Object?, Object?> m) => HsDerivedSpec(
+DerivedSpec _decodeSpec(Map<Object?, Object?> m) => DerivedSpec(
   highpass: _double(m['highpass']),
   notch: _double(m['notch']),
   averageReference: m['averageReference'] as bool,
@@ -288,19 +287,19 @@ HsDerivedSpec _decodeSpec(Map<Object?, Object?> m) => HsDerivedSpec(
   meanOf: _intsOrNull(m['meanOf']),
 );
 
-List<int> _encodeChannels(List<HsChannelRef> channels) => [
-  for (final c in channels) ...[c.port, c.channel],
+List<int> _encodeChannels(List<ChannelRef> channels) => [
+  for (final c in channels) ...[c.stream, c.channel],
 ];
 
-List<HsChannelRef> _decodeChannels(Object? v) {
+List<ChannelRef> _decodeChannels(Object? v) {
   final flat = _ints(v);
   return [
     for (var i = 0; i + 1 < flat.length; i += 2)
-      HsChannelRef(flat[i], flat[i + 1]),
+      ChannelRef(flat[i], flat[i + 1]),
   ];
 }
 
-WireMap encodeEnvelopeRequest(HsEnvelopeRequest r) => {
+WireMap encodeEnvelopeRequest(EnvelopeRequest r) => {
   'channels': _encodeChannels(r.channels),
   't0': r.t0,
   't1': r.t1,
@@ -309,8 +308,8 @@ WireMap encodeEnvelopeRequest(HsEnvelopeRequest r) => {
   'binStats': r.binStats,
 };
 
-HsEnvelopeRequest decodeEnvelopeRequest(Map<Object?, Object?> m) =>
-    HsEnvelopeRequest(
+EnvelopeRequest decodeEnvelopeRequest(Map<Object?, Object?> m) =>
+    EnvelopeRequest(
       channels: _decodeChannels(m['channels']),
       t0: _double(m['t0']),
       t1: _double(m['t1']),
@@ -319,14 +318,14 @@ HsEnvelopeRequest decodeEnvelopeRequest(Map<Object?, Object?> m) =>
       binStats: m['binStats'] as bool,
     );
 
-WireMap encodeReadRequest(HsReadRequest r) => {
+WireMap encodeReadRequest(ReadRequest r) => {
   'channels': _encodeChannels(r.channels),
   't0': r.t0,
   't1': r.t1,
   'derived': _encodeSpec(r.derived),
 };
 
-HsReadRequest decodeReadRequest(Map<Object?, Object?> m) => HsReadRequest(
+ReadRequest decodeReadRequest(Map<Object?, Object?> m) => ReadRequest(
   channels: _decodeChannels(m['channels']),
   t0: _double(m['t0']),
   t1: _double(m['t1']),
@@ -335,7 +334,7 @@ HsReadRequest decodeReadRequest(Map<Object?, Object?> m) => HsReadRequest(
 
 // -- results ----------------------------------------------------------------
 
-WireMap encodeEnvelope(HsEnvelope e) {
+WireMap encodeEnvelope(Envelope e) {
   final stats = Float64List(e.stats.length * 5);
   for (var i = 0; i < e.stats.length; i++) {
     final s = e.stats[i];
@@ -361,10 +360,10 @@ WireMap encodeEnvelope(HsEnvelope e) {
   };
 }
 
-HsEnvelope decodeEnvelope(Map<Object?, Object?> m) {
+Envelope decodeEnvelope(Map<Object?, Object?> m) {
   final stats = _f64(m['stats']);
   final min = _f32s(m['min']);
-  return HsEnvelope(
+  return Envelope(
     samples: m['samples'] as bool,
     start: _double(m['start']),
     step: _double(m['step']),
@@ -372,7 +371,7 @@ HsEnvelope decodeEnvelope(Map<Object?, Object?> m) {
     max: m['max'] == null ? min : _f32s(m['max']),
     stats: [
       for (var i = 0; i + 4 < stats.length; i += 5)
-        HsStats(
+        SignalStats(
           stats[i],
           stats[i + 1],
           stats[i + 2],
@@ -387,26 +386,26 @@ HsEnvelope decodeEnvelope(Map<Object?, Object?> m) {
   );
 }
 
-WireMap encodeSignalWindow(HsSignalWindow w) => {
+WireMap encodeSignalWindow(SignalWindow w) => {
   'start': w.start,
   'samplingRate': w.samplingRate,
   'channels': w.channels,
 };
 
-HsSignalWindow decodeSignalWindow(Map<Object?, Object?> m) => HsSignalWindow(
+SignalWindow decodeSignalWindow(Map<Object?, Object?> m) => SignalWindow(
   _double(m['start']),
   _double(m['samplingRate']),
   _f32s(m['channels']),
 );
 
-WireMap encodeDerivedProgress(HsDerivedProgress p) => {
+WireMap encodeDerivedProgress(DerivedProgress p) => {
   'key': p.key,
   'progress': p.progress,
   'done': p.done,
 };
 
-HsDerivedProgress decodeDerivedProgress(Map<Object?, Object?> m) =>
-    HsDerivedProgress(
+DerivedProgress decodeDerivedProgress(Map<Object?, Object?> m) =>
+    DerivedProgress(
       m['key'] as String,
       _double(m['progress']),
       m['done'] as bool,

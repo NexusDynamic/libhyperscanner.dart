@@ -153,7 +153,7 @@ packages:
       path: ".."
       relative: true
     source: path
-    version: "0.2.0"
+    version: "0.5.0"
   lints:
     dependency: transitive
     description:
@@ -242,6 +242,21 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.1.1"
+  serial_transport:
+    dependency: transitive
+    description:
+      path: "../../liblsl.dart/packages/serial_transport"
+      relative: true
+    source: path
+    version: "0.1.0"
+  signal_core:
+    dependency: transitive
+    description:
+      name: signal_core
+      sha256: "297d194175569ea3d830504639306acdd6aa1f289ae906c613da5dc437b9db09"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.1.0"
   sky_engine:
     dependency: transitive
     description: flutter
