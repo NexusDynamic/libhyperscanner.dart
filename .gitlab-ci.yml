@@ -39,6 +39,7 @@ variables:
         git clone --depth 1 --recurse-submodules --branch $LIBLSL_TAG https://github.com/NexusDynamic/liblsl.dart.git ../liblsl.dart
       else
         cd ../liblsl.dart
+        git fetch --tags --depth 1 origin $LIBLSL_TAG
         git checkout $LIBLSL_TAG
         git submodule update --init --recursive
         cd $CI_PROJECT_DIR
