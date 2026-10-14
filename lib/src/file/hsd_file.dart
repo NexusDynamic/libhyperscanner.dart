@@ -32,6 +32,10 @@ class HsdFileOptions {
   /// moves a little (scrolling) is not filtered again.
   final int filteredCacheBytes;
 
+  /// How sample values are kept: as decoded (64-bit, the default), or as
+  /// 32-bit floats to save memory.
+  final SamplePrecision precision;
+
   const HsdFileOptions({
     this.chunkBytes = _isWeb ? 256 * 1024 : 1024 * 1024,
     this.cacheBytes = _isWeb ? 256 << 20 : 512 << 20,
@@ -40,6 +44,7 @@ class HsdFileOptions {
         ? const Duration(milliseconds: 12)
         : const Duration(milliseconds: 50),
     this.filteredCacheBytes = _isWeb ? 32 << 20 : 64 << 20,
+    this.precision = SamplePrecision.exact,
   });
 
   HsdFileOptions copyWith({
@@ -48,12 +53,14 @@ class HsdFileOptions {
     int? derivedCacheCount,
     Duration? indexSlice,
     int? filteredCacheBytes,
+    SamplePrecision? precision,
   }) => HsdFileOptions(
     chunkBytes: chunkBytes ?? this.chunkBytes,
     cacheBytes: cacheBytes ?? this.cacheBytes,
     derivedCacheCount: derivedCacheCount ?? this.derivedCacheCount,
     indexSlice: indexSlice ?? this.indexSlice,
     filteredCacheBytes: filteredCacheBytes ?? this.filteredCacheBytes,
+    precision: precision ?? this.precision,
   );
 }
 
@@ -147,11 +154,16 @@ class LocalHsdFile extends ChunkedSignalEngine implements HsdFile {
   late HsdIndex _index;
 
   LocalHsdFile._(super.source, this.options)
-    : _indexer = HsdIndexer(source, chunkBytes: options.chunkBytes),
+    : _indexer = HsdIndexer(
+        source,
+        chunkBytes: options.chunkBytes,
+        precision: options.precision,
+      ),
       super(
         cacheBytes: options.cacheBytes,
         derivedCacheCount: options.derivedCacheCount,
         filteredCacheBytes: options.filteredCacheBytes,
+        precision: options.precision,
       ) {
     _index = _indexer.snapshot();
   }

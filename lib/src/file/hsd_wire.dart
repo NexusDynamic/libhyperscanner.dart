@@ -38,6 +38,23 @@ Float64List _f64(Object? v) => v is Float64List
 
 List<Float32List> _f32s(Object? v) => [for (final x in _list(v)) _f32(x)];
 
+/// Sample values as sent: a typed list of either width kept as it is,
+/// anything else as 64-bit.
+List<double> _samples(Object? v) => v is Float32List
+    ? v
+    : v is Float64List
+    ? v
+    : Float64List.fromList([for (final x in _list(v)) _double(x)]);
+
+List<List<double>> _samplesList(Object? v) => [
+  for (final x in _list(v)) _samples(x),
+];
+
+/// Values [from] to [to] of [c], copied into a list of the same width.
+List<double> _copy(List<double> c, int from, int to) => c is Float32List
+    ? Float32List.fromList(Float32List.sublistView(c, from, to))
+    : Float64List.fromList(c.sublist(from, to));
+
 // -- index ------------------------------------------------------------------
 
 /// Turns successive snapshots of one file's [HsdIndex] into messages that
@@ -76,10 +93,7 @@ class HsdIndexEncoder {
         'times': Float64List.fromList(
           Float64List.sublistView(s.times, from, s.length),
         ),
-        'channels': [
-          for (final c in s.channels)
-            Float32List.fromList(Float32List.sublistView(c, from, s.length)),
-        ],
+        'channels': [for (final c in s.channels) _copy(c, from, s.length)],
       });
       _irregular[s.portIdx] = s.length;
     }
@@ -179,7 +193,7 @@ class HsdIndexDecoder {
     for (final raw in _list(m['irregular'])) {
       final s = raw as Map<Object?, Object?>;
       final port = _int(s['port']);
-      final channels = _f32s(s['channels']);
+      final channels = _samplesList(s['channels']);
       (_irregular[port] ??= _GrowingSamples(
         port,
         channels.length,
@@ -239,18 +253,20 @@ class _GrowingSamples {
   final int portIdx;
   int _length = 0;
   Float64List _times = Float64List(64);
-  List<Float32List> _channels;
+
+  // 64-bit: values sent as 32-bit floats fit, and exact ones stay exact.
+  List<Float64List> _channels;
 
   _GrowingSamples(this.portIdx, int channelCount)
-    : _channels = [for (var c = 0; c < channelCount; c++) Float32List(64)];
+    : _channels = [for (var c = 0; c < channelCount; c++) Float64List(64)];
 
-  void add(Float64List times, List<Float32List> channels) {
+  void add(Float64List times, List<List<double>> channels) {
     final n = _length + times.length;
     if (n > _times.length) {
       final cap = math.max(n, _times.length * 2);
       _times = Float64List(cap)..setRange(0, _length, _times);
       _channels = [
-        for (final c in _channels) Float32List(cap)..setRange(0, _length, c),
+        for (final c in _channels) Float64List(cap)..setRange(0, _length, c),
       ];
     }
     _times.setRange(_length, n, times);
@@ -263,7 +279,7 @@ class _GrowingSamples {
   HsdIrregularSamples snapshot() => HsdIrregularSamples(
     portIdx,
     Float64List.sublistView(_times, 0, _length),
-    [for (final c in _channels) Float32List.sublistView(c, 0, _length)],
+    [for (final c in _channels) Float64List.sublistView(c, 0, _length)],
   );
 }
 
@@ -395,7 +411,7 @@ WireMap encodeSignalWindow(SignalWindow w) => {
 SignalWindow decodeSignalWindow(Map<Object?, Object?> m) => SignalWindow(
   _double(m['start']),
   _double(m['samplingRate']),
-  _f32s(m['channels']),
+  _samplesList(m['channels']),
 );
 
 WireMap encodeDerivedProgress(DerivedProgress p) => {
@@ -417,6 +433,7 @@ WireMap encodeOptions(HsdFileOptions o) => {
   'derivedCacheCount': o.derivedCacheCount,
   'indexSliceUs': o.indexSlice.inMicroseconds,
   'filteredCacheBytes': o.filteredCacheBytes,
+  'precision': o.precision.name,
 };
 
 HsdFileOptions decodeOptions(Map<Object?, Object?> m) => HsdFileOptions(
@@ -425,4 +442,7 @@ HsdFileOptions decodeOptions(Map<Object?, Object?> m) => HsdFileOptions(
   derivedCacheCount: _int(m['derivedCacheCount']),
   indexSlice: Duration(microseconds: _int(m['indexSliceUs'])),
   filteredCacheBytes: _int(m['filteredCacheBytes']),
+  precision:
+      SamplePrecision.values.asNameMap()[m['precision']] ??
+      SamplePrecision.exact,
 );

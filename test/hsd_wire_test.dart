@@ -152,6 +152,16 @@ void main() {
           as Map<Object?, Object?>,
     );
     expect(options.chunkBytes, 1234);
+    expect(options.precision, SamplePrecision.exact);
+    final compact = decodeOptions(
+      asJs(
+            encodeOptions(
+              const HsdFileOptions(precision: SamplePrecision.compact),
+            ),
+          )
+          as Map<Object?, Object?>,
+    );
+    expect(compact.precision, SamplePrecision.compact);
     await file.close();
   });
 

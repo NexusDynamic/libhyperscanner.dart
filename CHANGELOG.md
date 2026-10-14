@@ -1,5 +1,15 @@
 # libhyperscanner changelog
 
+## 0.7.0
+
+- Samples are kept as decoded instead of as 32-bit floats: `HsdFile` reads,
+  its chunk columns, irregular port samples and the worker messages carry
+  64-bit values, so channels wider than 24 bits keep their resolution.
+  `HsdIrregularSamples.channels` is `List<List<double>>`.
+- `HsdFileOptions.precision`: `SamplePrecision.compact` keeps 32-bit floats
+  to save memory, when asked for. Envelopes stay 32-bit (they are drawn).
+- Requires `signal_core` ^0.2.0.
+
 ## 0.6.0
 
 - Use `serial_transport` from pub.dev

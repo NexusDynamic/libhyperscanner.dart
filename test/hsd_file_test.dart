@@ -54,6 +54,25 @@ List<Float64List> expectedColumns(SampleBlock b) {
 }
 
 void main() {
+  test('32-bit samples only when asked for', () async {
+    final path = _fixtures['small.hsd']!;
+    final hsd = await HsdFile.open(
+      HsByteSource.path(path),
+      options: const HsdFileOptions(precision: SamplePrecision.compact),
+    );
+    final index = await hsd.indexed;
+    final info = index.ports.values.firstWhere((p) => p.regular);
+    final w = await hsd.read(
+      HsReadRequest(
+        channels: [HsChannelRef(info.portIdx, 0)],
+        t0: info.t0,
+        t1: info.t1,
+      ),
+    );
+    expect(w.channels.single, isA<Float32List>());
+    await hsd.close();
+  });
+
   for (final MapEntry(key: name, value: path) in _fixtures.entries) {
     final file = File(path);
     group(name, () {
@@ -125,12 +144,14 @@ void main() {
             ),
           );
           expect(window.length, info.length, reason: 'port $p');
+          // As decoded, not reduced to 32-bit floats.
+          expect(window.channels.first, isA<Float64List>());
           String? mismatch;
           for (var c = 0; c < info.channelCount && mismatch == null; c++) {
             for (var i = 0; i < info.length; i++) {
               final e = expected[c][i];
               final v = window.channels[c][i];
-              if ((v - e).abs() > e.abs() * 1e-6 + 1e-6) {
+              if ((v - e).abs() > e.abs() * 1e-12 + 1e-12) {
                 mismatch = 'port $p channel $c sample $i: $v != $e';
                 break;
               }
@@ -170,7 +191,8 @@ void main() {
                 if ((pos - pos.round()).abs() < 1e-6) continue;
                 final b = pos.floor();
                 if (b < 0 || b >= bins) continue;
-                final v = all.channels[c][i];
+                // Envelopes are 32-bit (drawn); the samples are exact.
+                final v = (Float32List(1)..[0] = all.channels[c][i])[0];
                 if (!(env.min[c][b] <= v && env.max[c][b] >= v)) {
                   outside =
                       'bins $bins channel $c sample $i ($v) outside '

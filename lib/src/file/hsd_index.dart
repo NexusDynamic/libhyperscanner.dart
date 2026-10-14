@@ -104,8 +104,9 @@ class HsdIrregularSamples {
   /// rate).
   final Float64List times;
 
-  /// Values per channel, in physical units.
-  final List<Float32List> channels;
+  /// Values per channel, in physical units (64-bit unless the file was
+  /// opened with [SamplePrecision.compact]).
+  final List<List<double>> channels;
 
   const HsdIrregularSamples(this.portIdx, this.times, this.channels);
 

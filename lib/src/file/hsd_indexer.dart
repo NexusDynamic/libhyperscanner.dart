@@ -117,6 +117,11 @@ class HsdChunk implements SignalChunk {
   );
 }
 
+/// The first [n] values of [v], a view.
+List<double> _view(List<double> v, int n) => v is Float32List
+    ? Float32List.sublistView(v, 0, n)
+    : Float64List.sublistView(v as Float64List, 0, n);
+
 /// Decoded samples of one port within a chunk, per channel.
 typedef HsdPortColumns = StreamColumns;
 
@@ -125,19 +130,22 @@ typedef HsdChunkData = ChunkData;
 
 class _PortState {
   final HsdPortIndex info;
+  final SamplePrecision precision;
   final _PortClock? clock;
   final SummaryPyramid? pyramid;
 
   // Irregular samples, grown by doubling.
   Float64List times = Float64List(0);
-  List<Float32List> values = const [];
+  List<List<double>> values = const [];
 
-  _PortState(this.info)
+  _PortState(this.info, this.precision)
     : clock = info.regular ? _PortClock(info.channelCount) : null,
       pyramid = info.regular ? SummaryPyramid(info.channelCount) : null {
     if (!info.regular) {
       times = Float64List(64);
-      values = [for (var c = 0; c < info.channelCount; c++) Float32List(64)];
+      values = [
+        for (var c = 0; c < info.channelCount; c++) precision.column(64),
+      ];
     }
   }
 
@@ -145,7 +153,9 @@ class _PortState {
     final n = info.length;
     if (n == times.length) {
       times = Float64List(n * 2)..setRange(0, n, times);
-      values = [for (final v in values) Float32List(n * 2)..setRange(0, n, v)];
+      values = [
+        for (final v in values) precision.column(n * 2)..setRange(0, n, v),
+      ];
     }
     times[n] = t;
     for (var c = 0; c < values.length; c++) {
@@ -190,7 +200,14 @@ class HsdIndexer implements HsSampleSink, ChunkedSignalIndex {
 
   final Map<int, HsConfig> _configCache = {};
 
-  HsdIndexer(this.source, {this.chunkBytes = 1 << 20});
+  /// How decoded samples are kept.
+  final SamplePrecision precision;
+
+  HsdIndexer(
+    this.source, {
+    this.chunkBytes = 1 << 20,
+    this.precision = SamplePrecision.exact,
+  });
 
   @override
   bool get complete => _complete;
@@ -230,7 +247,7 @@ class HsdIndexer implements HsSampleSink, ChunkedSignalIndex {
         irregular[s.info.portIdx] = HsdIrregularSamples(
           s.info.portIdx,
           Float64List.sublistView(s.times, 0, n),
-          [for (final v in s.values) Float32List.sublistView(v, 0, n)],
+          [for (final v in s.values) _view(v, n)],
         );
       }
     }
@@ -466,6 +483,7 @@ class HsdIndexer implements HsSampleSink, ChunkedSignalIndex {
           firstSampleRefIdx: sampleRefIdx,
           t0: ref > 0 ? sampleRefIdx / ref : 0,
         ),
+        precision,
       );
     }
     final info = s.info;
@@ -537,7 +555,7 @@ class HsdIndexer implements HsSampleSink, ChunkedSignalIndex {
 class _ChunkDecoder implements HsSampleSink {
   final HsdChunk chunk;
   final List<_PortClock?> _clocks = List.filled(numExtensionPorts, null);
-  final List<List<Float32List>?> _columns = List.filled(
+  final List<List<List<double>>?> _columns = List.filled(
     numExtensionPorts,
     null,
   );
@@ -558,7 +576,9 @@ class _ChunkDecoder implements HsSampleSink {
       if (state.lastRow.length == n) clock.lastRow.setAll(0, state.lastRow);
       _clocks[p] = clock;
       _channelCount[p] = n;
-      _columns[p] = [for (var c = 0; c < n; c++) Float32List(state.length)];
+      _columns[p] = [
+        for (var c = 0; c < n; c++) indexer.precision.column(state.length),
+      ];
     }
   }
 
