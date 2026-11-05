@@ -4,8 +4,8 @@ description: >-
   device: device protocol, sample decoding, HSD file reading/writing, and
   serial transports for desktop (FFI), web (WebSerial) and app-provided
   transports (e.g. Android USB).
-version: 0.7.0
-repository: https://gitlab.au.dk//libhyperscanner
+version: 0.7.1
+repository: https://gitlab.au.dk/tech_ear-eeg/hyperscanner-tools/libhyperscanner.dart
 publish_to: 'none'
 
 environment:
@@ -18,7 +18,7 @@ dependencies:
   serial_transport: ^0.1.0
   # The format-agnostic engine (pyramids, filters, byte sources, the chunked
   # reader behind HsdFile), from the liblsl.dart workspace.
-  signal_core: ^0.2.0
+  signal_core: ^0.3.0
   web: ^1.1.0
 
 dev_dependencies:

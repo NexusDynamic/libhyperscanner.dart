@@ -1,5 +1,9 @@
 # libhyperscanner changelog
 
+## 0.7.1
+
+- Dependency updates.
+
 ## 0.7.0
 
 - Samples are kept as decoded instead of as 32-bit floats: `HsdFile` reads,
