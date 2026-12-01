@@ -1,0 +1,79 @@
+name: Test
+
+# The same checks as .gitlab-ci.yml: formatting and analysis, the VM tests
+# (the native serial shim, built by serial_transport's hook, on each OS) and
+# the browser tests (dart2js and dart2wasm). The hyperscanner_lib submodule
+# (test recordings) is on gitlab.au.dk and not reachable from here; the tests
+# that need it skip themselves.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  # Reused by release.yml: nothing is released unless this passes.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1
+      # Not example/: it is a Flutter app.
+      - run: dart pub get --no-example
+      - run: dart format --output=none --set-exit-if-changed lib test tool
+      - run: dart analyze --fatal-infos
+
+  vm:
+    name: vm (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1
+
+      # socat for the virtual serial port (pty) tests; Windows skips them.
+      - name: Install socat
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq socat
+          else
+            brew install socat
+          fi
+
+      - run: dart pub get --no-example
+      - run: dart test --reporter expanded
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1
+
+      # dart_test.yaml runs `chromium` on Linux; the runner has Chrome.
+      - name: Chrome as chromium
+        run: |
+          mkdir -p "$HOME/bin"
+          ln -s "$(command -v google-chrome)" "$HOME/bin/chromium"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - run: dart pub get --no-example
+      - run: dart test -p chrome --reporter expanded
+      - run: dart test -p chrome -c dart2wasm --reporter expanded

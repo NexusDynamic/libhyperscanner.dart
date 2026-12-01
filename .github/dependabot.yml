@@ -1,0 +1,20 @@
+# Weekly pull requests for outdated GitHub Actions and pub packages, one
+# per ecosystem. The mirror is downstream of GitLab: apply them on GitLab
+# (merging on GitHub would diverge the mirror).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pub
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      pub:
+        patterns: ["*"]

@@ -55,7 +55,7 @@ check:
           exit 1
         fi
       fi
-    - dart format --output=none --set-exit-if-changed lib test tool hook
+    - dart format --output=none --set-exit-if-changed lib test tool
     - dart analyze --fatal-infos
 
 test:vm:

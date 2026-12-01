@@ -1,0 +1,57 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (or vX.Y.Z-rc.N) whose version matches pubspec.yaml
+# runs the tests and publishes a GitHub release with the version's
+# CHANGELOG.md section. Apps depend on the tag (see README.md).
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.parse.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag against pubspec.yaml
+        id: parse
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          pub_version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
+          if [ "$version" != "$pub_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pubspec.yaml version $pub_version"
+            exit 1
+          fi
+          case "$version" in *-*) pre=true ;; *) pre=false ;; esac
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: parse
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: [parse, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "libhyperscanner $GITHUB_REF_NAME" > notes.md
+          cat notes.md
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          name: libhyperscanner ${{ github.ref_name }}
+          body_path: notes.md
+          prerelease: ${{ needs.parse.outputs.prerelease == 'true' }}

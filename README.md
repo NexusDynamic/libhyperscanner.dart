@@ -223,6 +223,13 @@ dart test -p chrome -c dart2wasm     # web (wasm)
 
 The pty tests need `socat` and are skipped without it.
 
+CI runs on GitLab (`.gitlab-ci.yml`) and on the GitHub mirror
+(`.github/workflows/`, which also runs the VM tests on macOS and Windows).
+A tag `vX.Y.Z` that matches `pubspec.yaml` publishes a release with its
+`CHANGELOG.md` section on whichever of the two it is pushed to. GitHub can't
+reach the `hyperscanner_lib` submodule, so the tests that need its recordings
+are skipped there.
+
 ## License
 
 GPL-3.0-or-later, the same as hyperscanner_lib, from which the protocol code is
