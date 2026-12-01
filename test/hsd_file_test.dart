@@ -53,6 +53,11 @@ List<Float64List> expectedColumns(SampleBlock b) {
   ];
 }
 
+/// A skip reason when the hyperscanner_lib submodule (on gitlab.au.dk, not
+/// reachable from the GitHub mirror's CI) has not been checked out.
+Object _needs(String path) =>
+    File(path).existsSync() ? false : 'hyperscanner_lib submodule missing';
+
 void main() {
   test('32-bit samples only when asked for', () async {
     final path = _fixtures['small.hsd']!;
@@ -71,7 +76,7 @@ void main() {
     );
     expect(w.channels.single, isA<Float32List>());
     await hsd.close();
-  });
+  }, skip: _needs(_fixtures['small.hsd']!));
 
   for (final MapEntry(key: name, value: path) in _fixtures.entries) {
     final file = File(path);
@@ -206,7 +211,7 @@ void main() {
           }
         }
       });
-    }, skip: file.existsSync() ? false : 'hyperscanner_lib submodule missing');
+    }, skip: _needs(path));
   }
 
   group('derived views of small3.hsd', () {
@@ -302,7 +307,7 @@ void main() {
         expect(worst, lessThan(0.05), reason: 'channel $c');
       }
     });
-  });
+  }, skip: _needs(_fixtures['small3.hsd']!));
 
   test('bin statistics match the samples of each bin', () async {
     final path = _fixtures['small3.hsd']!;
@@ -343,7 +348,7 @@ void main() {
       }
     }
     await hsd.close();
-  });
+  }, skip: _needs(_fixtures['small3.hsd']!));
 
   test('openInBackground gives the same results', () async {
     final path = _fixtures['small3.hsd']!;
@@ -368,7 +373,7 @@ void main() {
     expect(eb.max.first, ea.max.first);
     await local.close();
     await remote.close();
-  });
+  }, skip: _needs(_fixtures['small3.hsd']!));
 
   group('HsdPyramid', () {
     test('buckets match brute force at every level', () {
